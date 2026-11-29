@@ -249,7 +249,8 @@ def get_unique_values(
     sort : bool, default True
         Whether to sort the values. String columns are sorted with
         ``natural_keys``, so that embedded numbers order numerically rather
-        than lexicographically; other columns are sorted by polars.
+        than lexicographically, and values with the same key (``"1"`` and
+        ``"01"``) by their text; other columns are sorted by polars.
 
     Returns
     -------
@@ -268,5 +269,5 @@ def get_unique_values(
     values = _collect(df, expr).to_series().to_list()
 
     if sort and is_string:
-        return sorted(values, key=natural_keys)
+        return sorted(values, key=lambda value: (natural_keys(value), value))
     return values
