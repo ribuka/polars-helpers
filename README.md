@@ -33,6 +33,8 @@ See the docstrings for arguments and details.
 | [`HOW`](docs/merge.md) | The join strategies `merge` accepts. |
 | [`VALIDATE`](docs/merge.md) | The key relations `merge` and `merge_on_disk` can check with `validate`. |
 | [`scan_parquet_relaxed`](docs/scan_parquet_relaxed.md) | Stack Parquet files whose columns and types differ, like `diagonal_relaxed`, with little memory, by preparing their columns on disk; returns a `LazyFrame`. |
+| [`get_relaxed_schema` / `RelaxedSchema`](docs/get_relaxed_schema.md) | The schema `scan_parquet_relaxed` gives, with the files, their row counts, and the types of the columns whose type differs, without reading the data or writing anything. |
+| [`get_common_dtype`](docs/get_common_dtype.md) | The type that `vertical_relaxed` gives columns of some types. |
 | [`get_shape`](docs/get_shape.md) | `(rows, columns)`. |
 | [`get_columns`](docs/get_columns.md) | Column names. |
 | [`get_schema`](docs/get_schema.md) | `pl.Schema`, optionally limited to some columns. |
