@@ -12,7 +12,7 @@ import pytest
 from polars.testing import assert_frame_equal
 
 import polars_helpers as plh
-from polars_helpers import parquet
+from polars_helpers import _disk, parquet
 from polars_helpers._parquet_cache import Column
 
 
@@ -629,3 +629,150 @@ def test_change_while_writing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -
         assert not part_files(root)
         monkeypatch.setattr(parquet, "_part_writer", real_writer)
         assert scan(a, root, cache_ttl_days=ttl).collect()["x"].to_list() == [1, 2, 3]
+
+
+# ---------------------------------------------------------- relaxed schema
+
+
+def all_files(*folders: Path) -> set[Path]:
+    """List every file and folder under some folders.
+
+    Parameters
+    ----------
+    *folders : Path
+        Folders to look in.
+
+    Returns
+    -------
+    set[Path]
+        Paths found.
+    """
+    return {p for folder in folders for p in folder.rglob("*")}
+
+
+def test_relaxed_schema_signature() -> None:
+    """Take ``paths`` by position and ``recursive`` only by keyword."""
+    params = inspect.signature(plh.get_relaxed_schema).parameters
+    assert [(p.name, p.kind, p.default) for p in params.values()] == [
+        ("paths", inspect.Parameter.POSITIONAL_OR_KEYWORD, inspect.Parameter.empty),
+        ("recursive", inspect.Parameter.KEYWORD_ONLY, False),
+    ]
+
+
+@pytest.mark.parametrize("name", list(CASES))
+def test_relaxed_schema_matches_scan(tmp_path: Path, name: str) -> None:
+    """Give the schema, files, and rows that ``scan_parquet_relaxed`` uses."""
+    frames = CASES[name]
+    files = [write(tmp_path / "in" / f"f_{i}.parquet", f) for i, f in enumerate(frames)]
+    out = plh.get_relaxed_schema(files)
+    assert out.schema == scan(files, tmp_path / "cache").collect_schema()
+    assert out.files == parquet._list_files(files, False)
+    assert out.rows == [pl.read_parquet(f).height for f in out.files]
+
+
+def test_relaxed_schema_of_folder_matches_scan(tmp_path: Path) -> None:
+    """Follow the folder, the subfolders, and the order of the scan."""
+    folder = tmp_path / "in"
+    write(folder / "data_10.parquet", pl.DataFrame({"x": [1, 2], "label": ["a", "b"]}))
+    write(folder / "data_2.parquet", pl.DataFrame({"x": [0.5]}))
+    write(folder / "sub" / "data_1.parquet", pl.DataFrame({"flag": [True, False, None]}))
+    write(folder / "_skip.parquet", pl.DataFrame({"other": [1]}))
+    for recursive in (False, True):
+        out = plh.get_relaxed_schema(folder, recursive=recursive)
+        lf = scan(folder, tmp_path / f"cache-{recursive}", recursive=recursive)
+        assert out.schema == lf.collect_schema()
+        assert out.files == parquet._list_files(folder, recursive)
+        assert out.rows == [pl.read_parquet(f).height for f in out.files]
+    assert [f.name for f in out.files] == ["data_2.parquet", "data_10.parquet", "data_1.parquet"]
+    assert out.rows == [1, 2, 3]
+
+
+def test_variants_keep_every_type_in_first_order(tmp_path: Path) -> None:
+    """List every type a column has, even one equal to the type so far."""
+    files = [
+        write(tmp_path / f"f_{i}.parquet", pl.DataFrame({"a": [1], "b": ["x"]}, schema={"a": dtype, "b": pl.String}))
+        for i, dtype in enumerate([pl.Int32, pl.Float32, pl.Float64])
+    ]
+    out = plh.get_relaxed_schema(files)
+    assert out.variants == {"a": [pl.Int32(), pl.Float32(), pl.Float64()]}
+    assert out.schema == pl.Schema({"a": pl.Float64, "b": pl.String})
+
+
+def test_variants_drop_repeats(tmp_path: Path) -> None:
+    """List a type once, in the order it first appears."""
+    files = [
+        write(tmp_path / f"f_{i}.parquet", pl.DataFrame({"n": [1]}, schema={"n": dtype}))
+        for i, dtype in enumerate([pl.Int32, pl.Int64, pl.Int32])
+    ]
+    out = plh.get_relaxed_schema(files)
+    assert out.variants == {"n": [pl.Int32(), pl.Int64()]}
+    assert out.schema == pl.Schema({"n": pl.Int64})
+
+
+def test_variants_follow_schema_order(tmp_path: Path) -> None:
+    """Key the variants in the order of the schema."""
+    a = write(tmp_path / "a.parquet", pl.DataFrame({"p": [1], "q": [1]}, schema={"p": pl.Int8, "q": pl.Int8}))
+    b = write(tmp_path / "b.parquet", pl.DataFrame({"q": [1], "p": [1]}, schema={"q": pl.Int16, "p": pl.Int16}))
+    out = plh.get_relaxed_schema([a, b])
+    assert list(out.schema) == ["p", "q"]
+    assert list(out.variants) == ["p", "q"]
+
+
+def test_relaxed_schema_is_frozen(tmp_path: Path) -> None:
+    """Return a frozen dataclass."""
+    out = plh.get_relaxed_schema(write(tmp_path / "a.parquet", pl.DataFrame({"x": [1]})))
+    assert isinstance(out, plh.RelaxedSchema)
+    with pytest.raises(AttributeError):
+        out.rows = []  # type: ignore[misc]
+
+
+def test_relaxed_schema_same_types_skip_concat(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Build no ``pl.concat`` for columns whose type is the same everywhere."""
+    frame = pl.DataFrame({"a": [1], "b": ["x"], "c": [dt.date(2020, 1, 1)]})
+    files = [write(tmp_path / f"f_{i}.parquet", frame) for i in range(2)]
+
+    def fail(*args: object, **kwargs: object) -> None:
+        raise AssertionError("pl.concat was called")
+
+    monkeypatch.setattr(pl, "concat", fail)
+    out = plh.get_relaxed_schema(files)
+    assert out.schema == frame.schema
+    assert out.variants == {}
+
+
+def test_relaxed_schema_no_common_type(tmp_path: Path) -> None:
+    """Raise ValueError naming the column, types, and files."""
+    a = write(tmp_path / "a.parquet", pl.DataFrame({"t": tz([naive("2020-01-01")], "UTC")}))
+    b = write(
+        tmp_path / "b.parquet", pl.DataFrame({"t": tz([naive("2020-01-01")], "Asia/Tokyo")})
+    )
+    with pytest.raises(ValueError, match="'t'") as info:
+        plh.get_relaxed_schema([a, b])
+    message = str(info.value)
+    assert "UTC" in message and "Asia/Tokyo" in message
+    assert str(a) in message and str(b) in message
+    assert isinstance(info.value.__cause__, pl.exceptions.PolarsError)
+
+
+def test_relaxed_schema_no_column(tmp_path: Path) -> None:
+    """Reject files that have no column at all."""
+    a = write(tmp_path / "a.parquet", pl.DataFrame())
+    with pytest.raises(ValueError, match="no column"):
+        plh.get_relaxed_schema(a)
+
+
+def test_relaxed_schema_recursive_must_be_bool(tmp_path: Path) -> None:
+    """Reject a ``recursive`` that is not a bool."""
+    a = write(tmp_path / "a.parquet", pl.DataFrame({"x": [1]}))
+    with pytest.raises(TypeError, match="recursive"):
+        plh.get_relaxed_schema(a, recursive=1)  # type: ignore[arg-type]
+
+
+def test_relaxed_schema_writes_nothing(tmp_path: Path, isolated_cache: Path) -> None:
+    """Write no file and create no cache directory."""
+    write(tmp_path / "a.parquet", pl.DataFrame({"x": [1]}))
+    write(tmp_path / "b.parquet", pl.DataFrame({"x": [0.5]}))
+    before = all_files(tmp_path, isolated_cache)
+    plh.get_relaxed_schema(tmp_path)
+    assert all_files(tmp_path, isolated_cache) == before
+    assert not _disk.default_root().exists()

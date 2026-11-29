@@ -7,11 +7,14 @@ def test_public_api_exports_every_name() -> None:
     """Expose every name listed in ``__all__`` and nothing else by design."""
     assert sorted(plh.__all__) == [
         "HOW",
+        "RelaxedSchema",
         "VALIDATE",
         "drop_all_null_columns",
         "drop_nested_type_columns",
         "get_columns",
+        "get_common_dtype",
         "get_numeric_columns",
+        "get_relaxed_schema",
         "get_schema",
         "get_shape",
         "get_unique_values",

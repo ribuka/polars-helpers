@@ -1,16 +1,18 @@
-"""Stack Parquet files whose columns and types differ, with little memory."""
+"""Stack Parquet files whose columns and types differ, or get their schema."""
 
 from __future__ import annotations
 
 import os
 from collections import Counter
 from collections.abc import Sequence
+from dataclasses import dataclass
 from pathlib import Path
 
 import polars as pl
 
 from . import _disk, _parquet_cache
 from ._parquet_cache import Column, Source
+from .dtypes import get_common_dtype
 from .utils import natural_keys
 
 
@@ -245,8 +247,69 @@ def _list_files(paths: str | Path | Sequence[str | Path], recursive: bool) -> li
     return sorted(files, key=lambda f: _sort_key(f, base))
 
 
+# Type of each column in each file holding it, in file order; the columns
+# are in the order they first appear.
+_Found = dict[str, list[tuple[Path, pl.DataType]]]
+
+
+def _record(found: _Found, path: Path, schema: pl.Schema) -> None:
+    """Add the types of the columns of one file to ``found``.
+
+    Parameters
+    ----------
+    found : _Found
+        Types found so far; updated in place.
+    path : Path
+        File.
+    schema : pl.Schema
+        Its schema.
+    """
+    for name, dtype in schema.items():
+        found.setdefault(name, []).append((path, dtype))
+
+
+def _variants(found: list[tuple[Path, pl.DataType]]) -> list[tuple[int, pl.DataType]]:
+    """List the different types of a column in the order they first appear.
+
+    Parameters
+    ----------
+    found : list[tuple[Path, pl.DataType]]
+        Type of the column in each file holding it, in file order.
+
+    Returns
+    -------
+    list[tuple[int, pl.DataType]]
+        Each type that is not the same (by ``DataType.is_``) as an earlier
+        one, with the index in ``found`` where it first appears.
+    """
+    out: list[tuple[int, pl.DataType]] = []
+    for i, (_, dtype) in enumerate(found):
+        if not any(dtype.is_(seen) for _, seen in out):
+            out.append((i, dtype))
+    return out
+
+
+def _count_rows(path: Path) -> int:
+    """Count the rows of one Parquet file from its metadata.
+
+    Parameters
+    ----------
+    path : Path
+        File.
+
+    Returns
+    -------
+    int
+        Number of rows.
+    """
+    return _scan(path).select(pl.len()).collect().item()
+
+
 def _common_dtype(name: str, found: list[tuple[Path, pl.DataType]]) -> pl.DataType:
     """Find the common type of a column like ``vertical_relaxed`` does.
+
+    The different types of the column are folded with ``get_common_dtype``
+    in the order they first appear; a column with one type needs no fold.
 
     Parameters
     ----------
@@ -265,34 +328,28 @@ def _common_dtype(name: str, found: list[tuple[Path, pl.DataType]]) -> pl.DataTy
     ValueError
         If the types have no common type; the polars exception is its cause.
     """
-    dtype = found[0][1]
-    for i, (path, other) in enumerate(found[1:], start=1):
-        if other.is_(dtype):
-            continue
+    variants = _variants(found)
+    dtype = variants[0][1]
+    for i, other in variants[1:]:
         try:
-            dtype = pl.concat(
-                [pl.DataFrame(schema={name: dtype}), pl.DataFrame(schema={name: other})],
-                how="vertical_relaxed",
-            ).schema[name]
-        except pl.exceptions.PolarsError as e:
+            dtype = get_common_dtype([dtype, other])
+        except ValueError as e:
             files = ", ".join(str(p) for p, _ in found[:i])
             raise ValueError(
-                f"column {name!r} has no common type: {dtype} in {files} and {other} in {path}"
-            ) from e
+                f"column {name!r} has no common type: {dtype} in {files} and {other} in {found[i][0]}"
+            ) from e.__cause__
     return dtype
 
 
-def _target_columns(
-    files: list[Path], schemas: list[pl.Schema], columns: list[str] | None
-) -> list[Column]:
+def _target_columns(files: list[Path], found: _Found, columns: list[str] | None) -> list[Column]:
     """Choose the columns of the result and their types.
 
     Parameters
     ----------
     files : list[Path]
         Source files, in order.
-    schemas : list[pl.Schema]
-        Schema of each file.
+    found : _Found
+        Types of the columns in the files.
     columns : list[str] | None
         Columns to keep, or ``None`` for every column.
 
@@ -309,30 +366,18 @@ def _target_columns(
     ValueError
         If the files have no column, or a column has no common type.
     """
-    seen: dict[str, None] = {}
-    for schema in schemas:
-        seen.update(dict.fromkeys(schema.names()))
     if columns is None:
-        if not seen:
+        if not found:
             raise ValueError(f"the files have no column: {[str(f) for f in files]}")
-        names = list(seen)
+        names = list(found)
     else:
-        unknown = [name for name in columns if name not in seen]
+        unknown = [name for name in columns if name not in found]
         if unknown:
             raise pl.exceptions.ColumnNotFoundError(
-                f"columns not in any file: {unknown}; the files have {list(seen)}"
+                f"columns not in any file: {unknown}; the files have {list(found)}"
             )
         names = columns
-    return [
-        Column(
-            name,
-            _common_dtype(
-                name,
-                [(f, s[name]) for f, s in zip(files, schemas, strict=True) if name in s],
-            ),
-        )
-        for name in names
-    ]
+    return [Column(name, _common_dtype(name, found[name])) for name in names]
 
 
 def _part_writer(path: Path, schema: pl.Schema) -> _parquet_cache.Writer:
@@ -361,7 +406,7 @@ def _part_writer(path: Path, schema: pl.Schema) -> _parquet_cache.Writer:
         else:
             source_dtype = "missing"
             if not rows:
-                rows.append(_scan(path).select(pl.len()).collect().item())
+                rows.append(_count_rows(path))
             frame = pl.LazyFrame().select(
                 pl.repeat(None, rows[0], dtype=column.dtype).alias(column.name)
             )
@@ -517,7 +562,10 @@ def scan_parquet_relaxed(
 
     sources = [Source.stat(f) for f in files]
     schemas = [_scan(f).collect_schema() for f in files]
-    targets = _target_columns(files, schemas, names)
+    found: _Found = {}
+    for f, schema in zip(files, schemas, strict=True):
+        _record(found, f, schema)
+    targets = _target_columns(files, found, names)
 
     created = _disk.make_directory(root)
     session = _disk.get_session(root)
@@ -546,3 +594,91 @@ def scan_parquet_relaxed(
     if len(scans) == 1:
         return scans[0]
     return pl.concat(scans, how="horizontal")
+
+
+@dataclass(frozen=True)
+class RelaxedSchema:
+    """Schema of Parquet files stacked by ``scan_parquet_relaxed``.
+
+    Attributes
+    ----------
+    schema : pl.Schema
+        Columns of every file in the order they first appear, each with its
+        common type: the schema of the frame ``scan_parquet_relaxed``
+        returns for the same files.
+    files : list[Path]
+        Resolved files, in the order they are stacked.
+    rows : list[int]
+        Number of rows of each file, in the order of ``files``.
+    variants : dict[str, list[pl.DataType]]
+        Only the columns whose type differs between files, in the order of
+        ``schema``: every type the column has in the files, without
+        repeats (by ``DataType.is_``), in the order they first appear.
+    """
+
+    schema: pl.Schema
+    files: list[Path]
+    rows: list[int]
+    variants: dict[str, list[pl.DataType]]
+
+
+def get_relaxed_schema(
+    paths: str | Path | Sequence[str | Path],
+    *,
+    recursive: bool = False,
+) -> RelaxedSchema:
+    """Get the schema ``scan_parquet_relaxed`` gives, without reading data.
+
+    Only the metadata of the files is read, one file at a time, and nothing
+    is written. The files are listed, deduplicated, and ordered as
+    ``scan_parquet_relaxed`` does, and each column gets the type that
+    ``vertical_relaxed`` gives it, by the same rule (``get_common_dtype``).
+
+    Parameters
+    ----------
+    paths : str | Path | Sequence[str | Path]
+        A Parquet file, a folder, or a sequence of Parquet files, as in
+        ``scan_parquet_relaxed``.
+    recursive : bool, default False
+        Whether to look in the subfolders of a folder too, as in
+        ``scan_parquet_relaxed``.
+
+    Returns
+    -------
+    RelaxedSchema
+        The schema, the files, their numbers of rows, and the types of the
+        columns whose type differs between files.
+
+    Raises
+    ------
+    TypeError
+        If ``paths`` is not a path or a sequence of paths, or ``recursive``
+        is not a ``bool``.
+    ValueError
+        If ``paths`` is empty or an empty string, mixes a folder with other
+        paths, or is a folder without Parquet files; if the files have no
+        column; or if a column has no common type, for example datetimes of
+        different time zones. Then the polars exception is its cause.
+    FileNotFoundError
+        If a path does not exist.
+    """
+    if not isinstance(recursive, bool):
+        raise TypeError(f"recursive must be a bool, got {type(recursive)}")
+    files = _list_files(paths, recursive)
+    found: _Found = {}
+    rows: list[int] = []
+    for f in files:
+        _record(found, f, _scan(f).collect_schema())
+        rows.append(_count_rows(f))
+    targets = _target_columns(files, found, None)
+    variants: dict[str, list[pl.DataType]] = {}
+    for name, column in found.items():
+        types = [dtype for _, dtype in _variants(column)]
+        if len(types) > 1:
+            variants[name] = types
+    return RelaxedSchema(
+        schema=pl.Schema({c.name: c.dtype for c in targets}),
+        files=files,
+        rows=rows,
+        variants=variants,
+    )

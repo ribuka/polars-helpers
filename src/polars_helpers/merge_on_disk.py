@@ -9,6 +9,7 @@ from pathlib import Path
 import polars as pl
 
 from . import _disk
+from .dtypes import get_common_dtype
 from .merge import (
     HOW,
     VALIDATE,
@@ -129,18 +130,13 @@ def _common_key_dtypes(
     Returns
     -------
     list[pl.DataType]
-        Supertype of each key pair, as ``pl.concat(how="vertical_relaxed")``
-        finds it.
+        Supertype of each key pair, as ``get_common_dtype`` finds it.
     """
-    names = [str(i) for i in range(len(left_keys))]
-    schema = pl.concat(
-        [
-            left.clear().select(pl.col(k).alias(n) for k, n in zip(left_keys, names, strict=True)),
-            right.clear().select(pl.col(k).alias(n) for k, n in zip(right_keys, names, strict=True)),
-        ],
-        how="vertical_relaxed",
-    ).collect_schema()
-    return [schema[n] for n in names]
+    left_schema, right_schema = left.collect_schema(), right.collect_schema()
+    return [
+        get_common_dtype([left_schema[lk], right_schema[rk]])
+        for lk, rk in zip(left_keys, right_keys, strict=True)
+    ]
 
 
 def _align_full_keys(
