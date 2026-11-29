@@ -50,4 +50,7 @@ True
   instead.
 - Only `String` columns are sorted naturally; other columns, `Categorical`
   included, are sorted by polars.
+- Values that are the same in natural order, such as `1` and `01`, are
+  sorted by their text (`01` before `1`), so the order is the same on every
+  run.
 - For a `LazyFrame`, only the distinct values of that column are collected.

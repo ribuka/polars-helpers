@@ -145,6 +145,15 @@ def test_order_by_component(tmp_path: Path) -> None:
     assert out["n"].to_list() == ["s2/b", "s2.parquet", "s10/a"]
 
 
+def test_order_reads_non_decimal_digits_as_text(tmp_path: Path) -> None:
+    """Order names holding digit-like characters such as ``²`` without error."""
+    data = tmp_path / "data"
+    write(data / "v2" / "a.parquet", pl.DataFrame({"n": ["v2/a"]}))
+    write(data / "v1²" / "a.parquet", pl.DataFrame({"n": ["v1²/a"]}))
+    out = scan(data, tmp_path / "cache", recursive=True).collect()
+    assert out["n"].to_list() == ["v1²/a", "v2/a"]
+
+
 def test_folder_skips_hidden_and_other_files(tmp_path: Path) -> None:
     """Read ``.parquet`` in any case, skipping ``.`` and ``_`` names."""
     data = tmp_path / "_root"

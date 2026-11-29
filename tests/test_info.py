@@ -147,6 +147,23 @@ def test_get_unique_values_sorts_strings_naturally(lazy: bool) -> None:
     assert plh.get_unique_values(source, "s") == ["item-1", "item-2", "item-10"]
 
 
+@pytest.mark.parametrize("lazy", [False, True])
+def test_get_unique_values_orders_equal_natural_keys_by_text(lazy: bool) -> None:
+    """Return the same order on every call for values with the same key."""
+    frame = pl.DataFrame({"s": ["1", "01", "001", "１", "01"]})
+    source = frame.lazy() if lazy else frame
+
+    for _ in range(30):
+        assert plh.get_unique_values(source, "s") == ["001", "01", "1", "１"]
+
+
+def test_get_unique_values_sorts_non_decimal_digits_as_text() -> None:
+    """Sort values holding digit-like characters such as ``²`` without error."""
+    frame = pl.DataFrame({"s": ["a_2", "a_1²", "10²"]})
+
+    assert plh.get_unique_values(frame, "s") == ["10²", "a_1²", "a_2"]
+
+
 def test_get_unique_values_without_sort_returns_distinct_values() -> None:
     """Return each distinct non-null value once when not sorting."""
     frame = pl.DataFrame({"i": [3, 1, None, 3, 2]})
