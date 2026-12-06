@@ -8,6 +8,7 @@ from .cleaning import (
     drop_nested_type_columns,
 )
 from .dtypes import get_common_dtype
+from .flag_duplicates_on_disk import flag_duplicates_on_disk
 from .info import (
     get_columns,
     get_numeric_columns,
@@ -27,6 +28,7 @@ __all__ = [
     "RelaxedSchema",
     "drop_all_null_columns",
     "drop_nested_type_columns",
+    "flag_duplicates_on_disk",
     "get_columns",
     "get_common_dtype",
     "get_numeric_columns",

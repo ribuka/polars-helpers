@@ -10,8 +10,9 @@ n_rows, n_cols = plh.get_shape(lazy_frame)  # does not collect the frame
 ```
 
 - Helpers accept both `pl.DataFrame` and `pl.LazyFrame` where they can, and
-  return the same kind they were given. `merge_on_disk` is the exception: it
-  accepts only `pl.LazyFrame` and always returns a `pl.LazyFrame`.
+  return the same kind they were given. `merge_on_disk` and
+  `flag_duplicates_on_disk` are the exceptions: they accept only
+  `pl.LazyFrame` and always return a `pl.LazyFrame`.
 - A `LazyFrame` is never collected just to read its schema or shape.
 - Nothing is printed unless `verbose=True` is passed.
 - The package depends only on polars (2.0 or later).
@@ -30,6 +31,7 @@ See the docstrings for arguments and details.
 |---|---|
 | [`merge`](docs/merge.md) | Join two frames like `pandas.merge`, with coalesced keys, an indicator column, and a deterministic row order (pandas-compatible except for `how="full"`). |
 | [`merge_on_disk`](docs/merge_on_disk.md) | Get the same result as `merge` with little memory by keeping the intermediate data on disk; the result is written to Parquet and returned as a `LazyFrame` that reads it. Accepts only `LazyFrame`. |
+| [`flag_duplicates_on_disk`](docs/flag_duplicates_on_disk.md) | Add a Boolean column telling whether each row's values of some columns are those of another row, the same as `pl.struct(subset).is_duplicated()`, with little memory by working on disk; the result is written to Parquet and returned as a `LazyFrame` that reads it. Accepts only `LazyFrame`. |
 | [`HOW`](docs/merge.md) | The join strategies `merge` accepts. |
 | [`VALIDATE`](docs/merge.md) | The key relations `merge` and `merge_on_disk` can check with `validate`. |
 | [`scan_parquet_relaxed`](docs/scan_parquet_relaxed.md) | Stack Parquet files whose columns and types differ, like `diagonal_relaxed`, with little memory, by preparing their columns on disk; returns a `LazyFrame`. |
