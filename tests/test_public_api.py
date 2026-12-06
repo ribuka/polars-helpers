@@ -11,6 +11,7 @@ def test_public_api_exports_every_name() -> None:
         "VALIDATE",
         "drop_all_null_columns",
         "drop_nested_type_columns",
+        "flag_duplicates_on_disk",
         "get_columns",
         "get_common_dtype",
         "get_numeric_columns",
