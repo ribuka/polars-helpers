@@ -290,7 +290,7 @@ def unlock_file(fd: int) -> None:
         os.close(fd)
 
 
-def lock_file(path: Path, *, blocking: bool, create: bool = True) -> int | None:
+def lock_file(path: Path, *, blocking: bool, create: bool = True) -> int | None:  # noqa: C901, PLR0912
     """Take an exclusive lock on a file, between processes and threads.
 
     The OS releases the lock when the process ends, even if it is killed.

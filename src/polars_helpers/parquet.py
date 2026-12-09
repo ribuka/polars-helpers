@@ -185,7 +185,7 @@ def _sort_key(path: Path, base: Path | None) -> tuple[list[list[int | str]], str
     return [natural_keys(part.casefold()) for part in relative.parts], path.as_posix()
 
 
-def _list_files(paths: str | Path | Sequence[str | Path], recursive: bool) -> list[Path]:
+def _list_files(paths: str | Path | Sequence[str | Path], recursive: bool) -> list[Path]:  # noqa: C901, PLR0912
     """List the source files in the order they are stacked.
 
     Parameters

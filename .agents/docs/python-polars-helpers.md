@@ -20,9 +20,8 @@ Follow [common/python.md](common/python.md) first; this file adds what is specif
 
 ## Lint and type check
 
-- The "Lint" section of [common/python.md](common/python.md) does not apply here:
-  - ruff runs the rules in `[tool.ruff.lint]` of `pyproject.toml`; the complexity limits (C901, PLR0912, PLR0915), ARG, and RUF100 are not turned on.
-  - The type checker is pyright (`[tool.pyright]`, checks `src`), not ty. A line that must pass gets `# pyright: ignore[<rule>]` with a comment above saying why.
+- The ruff rules in the "Lint" section of [common/python.md](common/python.md) apply as written.
+- The type checker is pyright (`[tool.pyright]`, checks `src`), not ty: read the ty rules there as pyright rules. A line that must pass gets `# pyright: ignore[<rule>]` with a comment above saying why.
 
 ## Dependencies
 

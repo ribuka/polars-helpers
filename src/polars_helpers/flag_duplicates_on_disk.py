@@ -94,7 +94,7 @@ def _check_name(name: object, columns: list[str]) -> None:
         raise ValueError(f"name {name!r} is already a column")
 
 
-def flag_duplicates_on_disk(
+def flag_duplicates_on_disk(  # noqa: C901, PLR0915
     frame: pl.LazyFrame,
     subset: str | list[str] | None = None,
     name: str = "_duplicated",
