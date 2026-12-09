@@ -74,18 +74,28 @@ def test_import_does_not_import_polars() -> None:
     assert out.stdout.split() == ["False", "True"]
 
 
-def test_names_sharing_a_module_name_are_the_public_names() -> None:
+@pytest.mark.parametrize(
+    "first",
+    [
+        "plh.flag_duplicates_on_disk",
+        "import polars_helpers.merge, polars_helpers.merge_on_disk, polars_helpers.flag_duplicates_on_disk",
+        "from polars_helpers.merge import HOW",
+        "from polars_helpers.flag_duplicates_on_disk import flag_duplicates_on_disk",
+    ],
+)
+def test_names_sharing_a_module_name_are_the_public_names(first: str) -> None:
     """Give the function, not the module, for names that are also module names.
 
-    Using ``flag_duplicates_on_disk`` imports the modules ``merge_on_disk``
-    and ``merge``, which sets them on the package under those names.
+    Importing the module ``merge`` sets it on the package under that name;
+    the function ``merge`` stays there whatever imported the module first.
     """
     code = (
         "import types\n"
         "import polars_helpers as plh\n"
-        "plh.flag_duplicates_on_disk\n"
-        "print([isinstance(getattr(plh, n), types.ModuleType)"
-        " for n in ['flag_duplicates_on_disk', 'merge_on_disk', 'merge']])\n"
+        f"{first}\n"
+        "from polars_helpers import merge\n"
+        "names = ['flag_duplicates_on_disk', 'merge_on_disk', 'merge']\n"
+        "print([isinstance(getattr(plh, n), types.ModuleType) for n in names], callable(merge))\n"
     )
     out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True)
-    assert out.stdout.strip() == "[False, False, False]"
+    assert out.stdout.strip() == "[False, False, False] True"

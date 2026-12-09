@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import importlib
 import sys
+import types
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
@@ -99,15 +100,9 @@ def __getattr__(name: str) -> object:
     module = _MODULES.get(name)
     if module is None:
         raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
-    importlib.import_module(f".{module}", __name__)
-    # Importing a module sets it as an attribute of the package, hiding a
-    # public name of the same name (``merge``); bind every public name whose
-    # module is now imported, including the modules it imported.
-    for public, defining in _MODULES.items():
-        loaded = sys.modules.get(f"{__name__}.{defining}")
-        if loaded is not None:
-            globals()[public] = getattr(loaded, public)
-    return globals()[name]
+    value = getattr(importlib.import_module(f".{module}", __name__), name)
+    globals()[name] = value
+    return value
 
 
 def __dir__() -> list[str]:
@@ -119,3 +114,28 @@ def __dir__() -> list[str]:
         The names, sorted.
     """
     return sorted(set(globals()) | set(__all__))
+
+
+class _Package(types.ModuleType):
+    """The package, keeping the public names that are also module names."""
+
+    def __setattr__(self, name: str, value: object) -> None:
+        """Set an attribute, putting a public name in place of its module.
+
+        Importing a module of the package sets it on the package under its
+        name, which would hide the public name of the same name (``merge``),
+        whatever imported the module and when.
+
+        Parameters
+        ----------
+        name : str
+            Attribute name.
+        value : object
+            Attribute value.
+        """
+        if _MODULES.get(name) == name and isinstance(value, types.ModuleType) and value.__name__ == f"{__name__}.{name}":
+            value = getattr(value, name)
+        super().__setattr__(name, value)
+
+
+sys.modules[__name__].__class__ = _Package
