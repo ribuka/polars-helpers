@@ -41,7 +41,21 @@ for row in lf.collect().to_dicts():
 ```
 
 `paths` can also be one file or a list of files. A folder is read without its
-subfolders unless `recursive=True`.
+subfolders unless `recursive=True`; then symbolic links and junctions to
+folders are read too, unless `follow_links=False`.
+
+The files and their order are those of `polars_helpers.utils.list_parquet_files`,
+which does not import polars. Paths are ordered as given, not resolved:
+
+```python
+from polars_helpers.utils import list_parquet_files
+
+print([f.name for f in list_parquet_files(folder)])
+```
+
+```text
+['data_2.parquet', 'data_10.parquet']
+```
 
 ## How it works, and what it costs
 

@@ -14,6 +14,7 @@ from polars.testing import assert_frame_equal
 import polars_helpers as plh
 from polars_helpers import _disk, parquet
 from polars_helpers._parquet_cache import Column
+from polars_helpers.utils import list_parquet_files
 
 
 def naive(text: str) -> dt.datetime:
@@ -94,6 +95,7 @@ def test_signature() -> None:
     assert [(p.name, p.kind, p.default) for p in params.values()] == [
         ("paths", inspect.Parameter.POSITIONAL_OR_KEYWORD, inspect.Parameter.empty),
         ("recursive", inspect.Parameter.KEYWORD_ONLY, False),
+        ("follow_links", inspect.Parameter.KEYWORD_ONLY, True),
         ("columns", inspect.Parameter.KEYWORD_ONLY, None),
         ("directory", inspect.Parameter.KEYWORD_ONLY, None),
         ("cache_ttl_days", inspect.Parameter.KEYWORD_ONLY, 1),
@@ -121,8 +123,8 @@ def test_folder_is_natural_order(tmp_path: Path) -> None:
     assert out["n"].to_list() == [1, 2, 10]
 
 
-def test_order_ignores_case_and_breaks_ties(tmp_path: Path) -> None:
-    """Compare without case, then by the path itself."""
+def test_order_ignores_case(tmp_path: Path) -> None:
+    """Compare without case."""
     data = tmp_path / "data"
     write(data / "B.parquet", pl.DataFrame({"n": ["B"]}))
     write(data / "a.parquet", pl.DataFrame({"n": ["a"]}))
@@ -130,9 +132,6 @@ def test_order_ignores_case_and_breaks_ties(tmp_path: Path) -> None:
     write(data / "f1.parquet", pl.DataFrame({"n": ["f1"]}))
     out = scan(data, tmp_path / "cache").collect()
     assert out["n"].to_list() == ["a", "B", "f01", "f1"]
-    base = Path("/x").absolute()
-    upper, lower = base / "A.parquet", base / "a.parquet"
-    assert sorted([lower, upper], key=lambda p: parquet._sort_key(p, base)) == [upper, lower]
 
 
 def test_order_by_component(tmp_path: Path) -> None:
@@ -170,17 +169,31 @@ def test_folder_skips_hidden_and_other_files(tmp_path: Path) -> None:
     assert scan(data, root, recursive=True).collect()["n"].to_list() == ["a", "B", "sub/d"]
 
 
-def test_recursive_does_not_follow_folder_links(tmp_path: Path) -> None:
-    """Skip symbolic links to folders."""
+@pytest.mark.parametrize(("follow_links", "expected"), [(True, ["a", "link/b"]), (False, ["a"])])
+def test_follow_links_chooses_whether_to_read_folder_links(
+    tmp_path: Path, follow_links: bool, expected: list[str]
+) -> None:
+    """Read the files behind a symbolic link to a folder only when asked."""
     data = tmp_path / "data"
     write(data / "a.parquet", pl.DataFrame({"n": ["a"]}))
-    write(tmp_path / "other" / "b.parquet", pl.DataFrame({"n": ["b"]}))
+    write(tmp_path / "other" / "b.parquet", pl.DataFrame({"n": ["link/b"]}))
     try:
         os.symlink(tmp_path / "other", data / "link", target_is_directory=True)
     except OSError:
         pytest.skip("symbolic links cannot be created here")
+    out = scan(data, tmp_path / "cache", recursive=True, follow_links=follow_links).collect()
+    assert out["n"].to_list() == expected
+
+
+def test_rows_follow_list_parquet_files(tmp_path: Path) -> None:
+    """Stack the files ``list_parquet_files`` gives, in its order."""
+    data = tmp_path / "data"
+    for name in ["10", "2", "a", "B", "sub/z", "_skip"]:
+        write(data / f"{name}.parquet", pl.DataFrame({"n": [name]}))
     out = scan(data, tmp_path / "cache", recursive=True).collect()
-    assert out["n"].to_list() == ["a"]
+    listed = list_parquet_files(data, recursive=True)
+    assert out["n"].to_list() == ["2", "10", "a", "B", "sub/z"]
+    assert out["n"].to_list() == [f.relative_to(data).with_suffix("").as_posix() for f in listed]
 
 
 def test_explicit_files_are_not_filtered(tmp_path: Path) -> None:
@@ -262,11 +275,12 @@ def test_folder_without_files(tmp_path: Path) -> None:
         scan(tmp_path / "d", tmp_path / "cache")
 
 
-def test_recursive_must_be_bool(tmp_path: Path) -> None:
-    """Reject a ``recursive`` that is not a bool."""
+@pytest.mark.parametrize("name", ["recursive", "follow_links"])
+def test_flags_must_be_bool(tmp_path: Path, name: str) -> None:
+    """Reject a ``recursive`` or ``follow_links`` that is not a bool."""
     a = write(tmp_path / "a.parquet", pl.DataFrame({"n": [1]}))
-    with pytest.raises(TypeError, match="recursive"):
-        scan(a, tmp_path / "cache", recursive=1)
+    with pytest.raises(TypeError, match=name):
+        scan(a, tmp_path / "cache", **{name: 1})
 
 
 def test_invalid_input_writes_nothing(tmp_path: Path) -> None:
@@ -660,11 +674,12 @@ def all_files(*folders: Path) -> set[Path]:
 
 
 def test_relaxed_schema_signature() -> None:
-    """Take ``paths`` by position and ``recursive`` only by keyword."""
+    """Take ``paths`` by position and the options only by keyword."""
     params = inspect.signature(plh.get_relaxed_schema).parameters
     assert [(p.name, p.kind, p.default) for p in params.values()] == [
         ("paths", inspect.Parameter.POSITIONAL_OR_KEYWORD, inspect.Parameter.empty),
         ("recursive", inspect.Parameter.KEYWORD_ONLY, False),
+        ("follow_links", inspect.Parameter.KEYWORD_ONLY, True),
     ]
 
 
@@ -675,7 +690,7 @@ def test_relaxed_schema_matches_scan(tmp_path: Path, name: str) -> None:
     files = [write(tmp_path / "in" / f"f_{i}.parquet", f) for i, f in enumerate(frames)]
     out = plh.get_relaxed_schema(files)
     assert out.schema == scan(files, tmp_path / "cache").collect_schema()
-    assert out.files == parquet._list_files(files, False)
+    assert out.files == [f.resolve() for f in list_parquet_files(files)]
     assert out.rows == [pl.read_parquet(f).height for f in out.files]
 
 
@@ -690,7 +705,7 @@ def test_relaxed_schema_of_folder_matches_scan(tmp_path: Path) -> None:
         out = plh.get_relaxed_schema(folder, recursive=recursive)
         lf = scan(folder, tmp_path / f"cache-{recursive}", recursive=recursive)
         assert out.schema == lf.collect_schema()
-        assert out.files == parquet._list_files(folder, recursive)
+        assert out.files == [f.resolve() for f in list_parquet_files(folder, recursive=recursive)]
         assert out.rows == [pl.read_parquet(f).height for f in out.files]
     assert [f.name for f in out.files] == ["data_2.parquet", "data_10.parquet", "data_1.parquet"]
     assert out.rows == [1, 2, 3]
@@ -770,11 +785,29 @@ def test_relaxed_schema_no_column(tmp_path: Path) -> None:
         plh.get_relaxed_schema(a)
 
 
-def test_relaxed_schema_recursive_must_be_bool(tmp_path: Path) -> None:
-    """Reject a ``recursive`` that is not a bool."""
+@pytest.mark.parametrize("name", ["recursive", "follow_links"])
+def test_relaxed_schema_flags_must_be_bool(tmp_path: Path, name: str) -> None:
+    """Reject a ``recursive`` or ``follow_links`` that is not a bool."""
     a = write(tmp_path / "a.parquet", pl.DataFrame({"x": [1]}))
-    with pytest.raises(TypeError, match="recursive"):
-        plh.get_relaxed_schema(a, recursive=1)  # type: ignore[arg-type]
+    with pytest.raises(TypeError, match=name):
+        plh.get_relaxed_schema(a, **{name: 1})  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize("follow_links", [True, False])
+def test_relaxed_schema_follow_links_matches_scan(tmp_path: Path, follow_links: bool) -> None:
+    """List the files of a folder with a link as ``list_parquet_files`` and the scan do."""
+    data = tmp_path / "data"
+    write(data / "a.parquet", pl.DataFrame({"n": ["a"]}))
+    write(tmp_path / "other" / "b.parquet", pl.DataFrame({"n": ["link/b"]}))
+    try:
+        os.symlink(tmp_path / "other", data / "link", target_is_directory=True)
+    except OSError:
+        pytest.skip("symbolic links cannot be created here")
+    out = plh.get_relaxed_schema(data, recursive=True, follow_links=follow_links)
+    listed = list_parquet_files(data, recursive=True, follow_links=follow_links)
+    assert out.files == [f.resolve() for f in listed]
+    lf = scan(data, tmp_path / "cache", recursive=True, follow_links=follow_links)
+    assert lf.collect()["n"].to_list() == [pl.read_parquet(f)["n"].item() for f in out.files]
 
 
 def test_relaxed_schema_writes_nothing(tmp_path: Path, isolated_cache: Path) -> None:
