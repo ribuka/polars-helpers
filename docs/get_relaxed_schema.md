@@ -66,6 +66,6 @@ print(lf.collect_schema() == relaxed.schema)
 True
 ```
 
-`paths` and `recursive` mean the same as for `scan_parquet_relaxed`, and so do
+`paths`, `recursive`, and `follow_links` mean the same as for `scan_parquet_relaxed`, and so do
 the errors: a column without a common type, for example datetimes of
 different time zones, raises a `ValueError` naming the column and the files.

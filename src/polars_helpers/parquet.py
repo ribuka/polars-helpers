@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import os
 from collections import Counter
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -13,7 +12,7 @@ import polars as pl
 from . import _disk, _parquet_cache
 from ._parquet_cache import Column, Source
 from .dtypes import get_common_dtype
-from .utils import natural_keys
+from .utils import list_parquet_files
 
 
 def _scan(path: Path) -> pl.LazyFrame:
@@ -93,99 +92,7 @@ def _check_ttl(cache_ttl_days: int | None) -> None:
         raise ValueError(f"cache_ttl_days must not be negative, got {cache_ttl_days}")
 
 
-def _same_path_key(path: Path) -> str:
-    """Normalize a resolved path to find duplicates.
-
-    Parameters
-    ----------
-    path : Path
-        Resolved path.
-
-    Returns
-    -------
-    str
-        The path in normal case, so that paths differing only in case are
-        the same on Windows.
-    """
-    return os.path.normcase(str(path))
-
-
-def _dedupe(paths: list[Path]) -> list[Path]:
-    """Drop repeated paths, keeping the first of each.
-
-    Parameters
-    ----------
-    paths : list[Path]
-        Resolved paths.
-
-    Returns
-    -------
-    list[Path]
-        Paths without duplicates, in their first order.
-    """
-    seen: set[str] = set()
-    out: list[Path] = []
-    for path in paths:
-        key = _same_path_key(path)
-        if key not in seen:
-            seen.add(key)
-            out.append(path)
-    return out
-
-
-def _list_folder(folder: Path, recursive: bool) -> list[Path]:
-    """List the Parquet files in a folder.
-
-    Parameters
-    ----------
-    folder : Path
-        Resolved folder.
-    recursive : bool
-        Whether to look in subfolders too; symbolic links and junctions to
-        folders are not followed.
-
-    Returns
-    -------
-    list[Path]
-        Files whose extension is ``.parquet`` in any case. Files and folders
-        whose name starts with ``.`` or ``_`` are skipped.
-    """
-    out: list[Path] = []
-    with os.scandir(folder) as entries:
-        children = list(entries)
-    for entry in children:
-        if entry.name.startswith((".", "_")):
-            continue
-        if entry.is_dir(follow_symlinks=False) and not entry.is_junction():
-            if recursive:
-                out.extend(_list_folder(Path(entry.path), recursive))
-        elif entry.is_file() and entry.name.lower().endswith(".parquet"):
-            out.append(Path(entry.path))
-    return out
-
-
-def _sort_key(path: Path, base: Path | None) -> tuple[list[list[int | str]], str]:
-    """Build the key that puts the files in natural order.
-
-    Parameters
-    ----------
-    path : Path
-        Resolved file.
-    base : Path | None
-        Path the files are compared from, or ``None`` to compare absolute
-        paths.
-
-    Returns
-    -------
-    tuple[list[list[int | str]], str]
-        The natural key of each component of the relative path, compared
-        without case, then the path itself to break ties.
-    """
-    relative = Path(os.path.relpath(path, base)) if base is not None else path
-    return [natural_keys(part.casefold()) for part in relative.parts], path.as_posix()
-
-
-def _list_files(paths: str | Path | Sequence[str | Path], recursive: bool) -> list[Path]:  # noqa: C901, PLR0912
+def _source_files(paths: str | Path | Sequence[str | Path], recursive: bool, follow_links: bool) -> list[Path]:
     """List the source files in the order they are stacked.
 
     Parameters
@@ -194,57 +101,30 @@ def _list_files(paths: str | Path | Sequence[str | Path], recursive: bool) -> li
         A file, a folder, or a sequence of files.
     recursive : bool
         Whether to look in the subfolders of a folder.
+    follow_links : bool
+        Whether to look in links to folders too.
 
     Returns
     -------
     list[Path]
-        Resolved files without duplicates, in natural order.
+        The files of ``list_parquet_files``, resolved, in its order.
 
     Raises
     ------
     TypeError
-        If ``paths`` or an item of it is not a ``str`` or ``Path``.
+        As ``list_parquet_files``.
     ValueError
-        If ``paths`` is empty, an empty string, mixes a folder with other
-        paths, or is a folder without Parquet files.
+        As ``list_parquet_files``, or if ``paths`` is a folder without
+        Parquet files.
     FileNotFoundError
-        If a path does not exist.
+        As ``list_parquet_files``.
     """
-    if isinstance(paths, (str, Path)):
-        items: list[object] = [paths]
-    elif isinstance(paths, Sequence) and not isinstance(paths, (bytes, bytearray)):
-        items = list(paths)
-    else:
-        raise TypeError(f"paths must be a str, Path, or a sequence of them, got {type(paths)}")
-    if not items:
-        raise ValueError("paths must not be empty")
-    resolved: list[Path] = []
-    for item in items:
-        if not isinstance(item, (str, Path)):
-            raise TypeError(f"paths must hold only str or Path, got {type(item)}")
-        if isinstance(item, str) and not item:
-            raise ValueError("paths must not hold an empty string")
-        path = Path(item).resolve()
-        if not path.exists():
-            raise FileNotFoundError(f"No such file or directory: {item}")
-        resolved.append(path)
-    resolved = _dedupe(resolved)
-
-    if len(resolved) == 1 and resolved[0].is_dir():
-        base: Path | None = resolved[0]
-        files = _dedupe([f.resolve() for f in _list_folder(resolved[0], recursive)])
-        if not files:
-            raise ValueError(f"no Parquet file in the folder: {resolved[0]}")
-    else:
-        folders = [str(p) for p in resolved if p.is_dir()]
-        if folders:
-            raise ValueError(f"a folder must be the only path, got folders {folders} among {len(resolved)} paths")
-        files = resolved
-        try:
-            base = Path(os.path.commonpath([f.parent for f in files]))
-        except ValueError:
-            base = None
-    return sorted(files, key=lambda f: _sort_key(f, base))
+    files = list_parquet_files(paths, recursive=recursive, follow_links=follow_links)
+    if not files:
+        # Only a folder gives no file, and every path then reaches it.
+        folder = paths if isinstance(paths, (str, Path)) else paths[0]
+        raise ValueError(f"no Parquet file in the folder: {Path(folder).resolve()}")
+    return [f.resolve() for f in files]
 
 
 # Type of each column in each file holding it, in file order; the columns
@@ -448,6 +328,7 @@ def scan_parquet_relaxed(
     paths: str | Path | Sequence[str | Path],
     *,
     recursive: bool = False,
+    follow_links: bool = True,
     columns: Sequence[str] | None = None,
     directory: str | Path | None = None,
     cache_ttl_days: int | None = 1,
@@ -476,14 +357,20 @@ def scan_parquet_relaxed(
         A Parquet file, a folder, or a sequence of Parquet files. In a
         folder, the files whose extension is ``.parquet`` in any case are
         read, except those whose name, or the name of a folder on the way,
-        starts with ``.`` or ``_``. Paths are resolved and read once each.
-        Files are stacked in the natural order of their paths relative to
-        the folder, or to the common parent of the files, compared
-        component by component without case (``data_2`` before
-        ``data_10``); the rows of each file keep their order.
+        starts with ``.`` or ``_``. A file reached by several paths is read
+        once. Files are stacked in the natural order of their paths, as
+        given and not resolved, relative to the folder, or to the common
+        parent of the files, compared component by component without case
+        (``data_2`` before ``data_10``); the rows of each file keep their
+        order. This is the order of
+        ``polars_helpers.utils.list_parquet_files``.
     recursive : bool, default False
-        Whether to look in the subfolders of a folder too; symbolic links to
-        folders are not followed. It does not affect files.
+        Whether to look in the subfolders of a folder too. It does not
+        affect files.
+    follow_links : bool, default True
+        Whether, with ``recursive=True``, to look in symbolic links and
+        junctions to folders too. A link to the folder or to a folder on the
+        way to it is skipped.
     columns : Sequence[str] | None, default None
         Columns of the result, in this order; only they are written. A
         column some files lack is null there. The types of the other columns
@@ -520,7 +407,8 @@ def scan_parquet_relaxed(
     ------
     TypeError
         If an argument has a wrong type: ``paths`` not a path or a sequence
-        of paths, ``recursive`` not a ``bool``, ``columns`` a single ``str``
+        of paths, ``recursive`` or ``follow_links`` not a ``bool``,
+        ``columns`` a single ``str``
         or not a sequence of ``str``, ``directory`` not a path or ``None``,
         or ``cache_ttl_days`` not an ``int`` or ``None``.
     ValueError
@@ -553,12 +441,10 @@ def scan_parquet_relaxed(
     calls, and parts are never deleted to save space, so the directory can
     grow; delete it by hand when no process uses it.
     """
-    if not isinstance(recursive, bool):
-        raise TypeError(f"recursive must be a bool, got {type(recursive)}")
     names = _check_columns(columns)
     _check_ttl(cache_ttl_days)
     root = _disk.resolve_root(directory)
-    files = _list_files(paths, recursive)
+    files = _source_files(paths, recursive, follow_links)
 
     sources = [Source.stat(f) for f in files]
     schemas = [_scan(f).collect_schema() for f in files]
@@ -626,6 +512,7 @@ def get_relaxed_schema(
     paths: str | Path | Sequence[str | Path],
     *,
     recursive: bool = False,
+    follow_links: bool = True,
 ) -> RelaxedSchema:
     """Get the schema ``scan_parquet_relaxed`` gives, without reading data.
 
@@ -642,6 +529,9 @@ def get_relaxed_schema(
     recursive : bool, default False
         Whether to look in the subfolders of a folder too, as in
         ``scan_parquet_relaxed``.
+    follow_links : bool, default True
+        Whether to look in links to folders too, as in
+        ``scan_parquet_relaxed``.
 
     Returns
     -------
@@ -653,7 +543,7 @@ def get_relaxed_schema(
     ------
     TypeError
         If ``paths`` is not a path or a sequence of paths, or ``recursive``
-        is not a ``bool``.
+        or ``follow_links`` is not a ``bool``.
     ValueError
         If ``paths`` is empty or an empty string, mixes a folder with other
         paths, or is a folder without Parquet files; if the files have no
@@ -662,9 +552,7 @@ def get_relaxed_schema(
     FileNotFoundError
         If a path does not exist.
     """
-    if not isinstance(recursive, bool):
-        raise TypeError(f"recursive must be a bool, got {type(recursive)}")
-    files = _list_files(paths, recursive)
+    files = _source_files(paths, recursive, follow_links)
     found: _Found = {}
     rows: list[int] = []
     for f in files:
