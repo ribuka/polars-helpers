@@ -40,7 +40,18 @@ testpaths = ["tests"]
 norecursedirs = [".*", "tmp"]
 
 [tool.ruff.lint]
-extend-select = ["I", "UP", "B", "D", "ANN"]
+extend-select = ["I", "UP", "B", "D", "ANN", "C901", "PLR0912", "PLR0915", "RUF100", "ARG"]
+
+[tool.ruff.lint.per-file-ignores]
+# pytest injects fixtures as arguments, used or not.
+"tests/**" = ["ARG"]
+
+[tool.ruff.lint.mccabe]
+max-complexity = 10
+
+[tool.ruff.lint.pylint]
+max-branches = 12
+max-statements = 50
 
 [tool.ruff.lint.pydocstyle]
 convention = "numpy"

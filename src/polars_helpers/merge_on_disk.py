@@ -473,7 +473,7 @@ def _restore_ranges(
     return out
 
 
-def merge_on_disk(
+def merge_on_disk(  # noqa: C901, PLR0912, PLR0915
     left: pl.LazyFrame,
     right: pl.LazyFrame,
     columns: list[str] | None = None,
