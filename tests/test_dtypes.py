@@ -48,7 +48,7 @@ def test_same_types_skip_concat(monkeypatch: pytest.MonkeyPatch) -> None:
     assert plh.get_common_dtype([pl.Datetime("ms", "UTC")] * 3) == pl.Datetime("ms", "UTC")
 
 
-def test_empty() -> None:
+def test_an_empty_sequence_is_rejected() -> None:
     """Reject an empty sequence."""
     with pytest.raises(ValueError, match="must not be empty"):
         plh.get_common_dtype([])
@@ -59,7 +59,7 @@ def test_empty() -> None:
     ["Int64", (d for d in [pl.Int64]), [1], [pl.Int64, "Int64"], pl.Int64],
     ids=["str", "generator", "int item", "str item", "single type"],
 )
-def test_invalid_input(dtypes: object) -> None:
+def test_what_is_not_a_sequence_of_dtypes_is_rejected(dtypes: object) -> None:
     """Reject what is not a sequence of polars data types."""
     with pytest.raises(TypeError):
         plh.get_common_dtype(dtypes)  # type: ignore[arg-type]

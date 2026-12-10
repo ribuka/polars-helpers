@@ -334,7 +334,7 @@ def test_time_limit_is_last_use_plus_days(
     assert len(generations(root)) == 4  # the old ones are still leased
 
 
-def test_several_days(
+def test_parts_are_kept_for_the_given_number_of_days(
     tmp_path: Path,
     sources: list[Path],
     writes: list[tuple[str, str]],
@@ -381,7 +381,7 @@ def test_zero_days_reuses_nothing(
     ("ttl", "error"),
     [(-1, ValueError), (True, TypeError), (1.0, TypeError), ("1", TypeError)],
 )
-def test_invalid_ttl(
+def test_a_negative_or_non_integer_ttl_is_rejected(
     tmp_path: Path, sources: list[Path], ttl: object, error: type[Exception]
 ) -> None:
     """Reject a negative or non-integer time limit before writing."""

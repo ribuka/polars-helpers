@@ -299,7 +299,7 @@ def test_merge_on_disk_deletes_copy_before_merging_buckets(
     ],
     ids=["group", "too_many", "gap", "empty"],
 )
-def test_split_ranges(
+def test_neighboring_units_are_grouped_while_their_rows_fit(
     units: list[tuple[int, int, int]], limit: int, expected: list[tuple[int, int]]
 ) -> None:
     """Group neighboring units while their rows fit in one range."""
