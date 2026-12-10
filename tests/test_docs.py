@@ -163,12 +163,19 @@ _ROW = re.compile(r"^\| \[(?P<names>[^\]]+)\]\((?P<link>[^)]+)\) \|", re.MULTILI
 _LINK = re.compile(r"\]\((?P<link>[^)#:]+\.md)\)")
 
 
+# Pages about every helper, linked from the Docs section instead of the API table.
+SHARED_PAGES = {"behavior.md"}
+
+
 def test_readme_links_every_public_name_to_its_page() -> None:
-    """Link every name of ``__all__`` from the API table, and every page."""
-    rows = list(_ROW.finditer(README.read_text(encoding="utf-8")))
+    """Link every name of ``__all__`` from the API table, and every page from the README."""
+    readme = README.read_text(encoding="utf-8")
+    rows = list(_ROW.finditer(readme))
     linked = [name for row in rows for name in re.findall(r"`(\w+)`", row.group("names"))]
     assert sorted(linked) == sorted(plh.__all__)
-    assert {row.group("link") for row in rows} == {f"docs/{page.name}" for page in PAGES}
+    helper_pages = {f"docs/{page.name}" for page in PAGES if page.name not in SHARED_PAGES}
+    assert {row.group("link") for row in rows} == helper_pages
+    assert {f"docs/{name}" for name in SHARED_PAGES} <= set(_LINK.findall(readme))
 
 
 @pytest.mark.parametrize("page", [README, *PAGES], ids=["README.md", *(p.name for p in PAGES)])
