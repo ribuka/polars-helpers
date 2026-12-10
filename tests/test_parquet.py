@@ -89,7 +89,7 @@ def part_files(root: Path) -> list[Path]:
     return sorted(root.rglob("*.parquet"))
 
 
-def test_signature() -> None:
+def test_paths_is_positional_and_options_are_keyword_only() -> None:
     """Take ``paths`` only by position and the options only by keyword."""
     params = inspect.signature(plh.scan_parquet_relaxed).parameters
     assert [(p.name, p.kind, p.default) for p in params.values()] == [
@@ -355,7 +355,7 @@ def test_unknown_column(tmp_path: Path) -> None:
         ({"x"}, TypeError, "columns"),
     ],
 )
-def test_invalid_columns(
+def test_empty_repeated_and_wrongly_typed_columns_are_rejected(
     tmp_path: Path, columns: object, error: type[Exception], match: str
 ) -> None:
     """Reject empty, repeated, and wrongly typed columns before reading."""

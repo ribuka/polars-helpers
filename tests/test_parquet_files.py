@@ -298,7 +298,7 @@ def test_folder_given_through_a_link_keeps_the_link(
         ("a.parquet", {"follow_links": "yes"}, TypeError, "^follow_links must be a bool, got <class 'str'>$"),
     ],
 )
-def test_invalid_arguments(
+def test_empty_and_wrongly_typed_arguments_are_rejected(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     paths: object,

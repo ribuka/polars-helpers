@@ -90,7 +90,7 @@ def test_default_root_is_redirected_in_tests(isolated_cache: Path) -> None:
 @pytest.mark.parametrize(
     "module", ["_disk.py", "parquet.py", "_parquet_cache.py"]
 )
-def test_no_tempfile(module: str) -> None:
+def test_no_module_imports_tempfile(module: str) -> None:
     """Never fall back on the temporary directory of the OS."""
     tree = ast.parse((SRC / module).read_text(encoding="utf-8"))
     imported = set()
@@ -455,15 +455,29 @@ def test_lock_file_is_deleted_only_while_locked(
     assert not path.exists()
 
 
-def test_waiter_holds_the_lock_on_the_current_file(tmp_path: Path) -> None:
-    """Leave one holder when the holder deletes the file another waits on."""
+def test_waiter_holds_the_lock_on_the_current_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Leave one holder when the holder deletes the file another waits on.
+
+    The waiter opens the file before it starts waiting for the lock, so once
+    it waits, it holds the file that the holder then deletes.
+    """
     path = tmp_path / "x.lock"
     first = _disk.lock_file(path, blocking=True)
     assert first is not None
+    waiting = threading.Event()
+    real_wait_lock = _disk._wait_lock
+
+    def wait_lock(fd: int) -> None:
+        waiting.set()
+        real_wait_lock(fd)
+
+    monkeypatch.setattr(_disk, "_wait_lock", wait_lock)
     got: list[int] = []
     waiter = threading.Thread(target=lambda: got.append(_disk.lock_file(path, blocking=True)))  # type: ignore[arg-type]
     waiter.start()
-    time.sleep(0.2)
+    assert waiting.wait(timeout=30)
     _disk.unlock_and_delete(first, path)
     waiter.join(timeout=30)
     assert len(got) == 1
