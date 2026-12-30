@@ -59,7 +59,8 @@ plh.safe_write_csv(df, path, verbose=True)
 - **A `LazyFrame` is written without loading the whole frame into memory.** The
   rows go to a temporary file in the folder of `file_path`, which replaces
   `file_path` when it is complete. Until then, the disk needs free space for
-  the whole new file next to the old one.
+  the whole new file next to the old one. A pipe or a device is written to
+  directly.
 - An existing file at `file_path` is overwritten. When writing a `LazyFrame`
   fails, the existing file stays as it was.
 - Other options (separator, date format, ...) are not available. When you need

@@ -146,16 +146,25 @@ def _sink_csv_atomically(lf: pl.LazyFrame, file_path: str | Path) -> None:
         Frame to write. It is not materialized.
     file_path : str | Path
         Destination CSV path. ``~`` is expanded, as ``write_csv`` does, and
-        a symbolic link is kept while the file it points to is replaced.
+        a symbolic link is kept while the file it points to is replaced. A
+        pipe or a device is written to directly.
     """
-    target = Path(os.path.expanduser(file_path)).resolve()
+    path = Path(os.path.expanduser(file_path))
+    if path.exists() and not path.is_file():
+        # A pipe or a device holds nothing to keep, and must not be replaced
+        # with a regular file. A directory raises what polars raises.
+        lf.sink_csv(path)
+        return
+    target = path.resolve()
     exists = target.exists()
     if exists:
         # os.replace needs no write permission on the file it replaces, so a
         # read-only destination has to be refused here.
         with target.open("ab"):
             pass
-    tmp = target.with_name(f".{uuid.uuid4().hex}-{target.name}")
+    # Only the suffix of the name is kept: polars checks it, and the whole name
+    # could make the temporary one too long for the file system.
+    tmp = target.with_name(f".{uuid.uuid4().hex}{target.suffix}")
     try:
         # Creates the file, and raises what polars raises for the name (such
         # as ".csv.gz"), which it does not check for an open file.

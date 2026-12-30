@@ -1,6 +1,7 @@
 """Tests for nested-column dropping and CSV output."""
 
 import os
+import threading
 from datetime import date
 from pathlib import Path
 
@@ -214,6 +215,46 @@ def test_safe_write_csv_writes_through_a_symbolic_link(tmp_path: Path, lazy: boo
 
     assert link.is_symlink()
     assert target.read_bytes() == b"x\n1\n"
+
+
+@pytest.mark.parametrize("lazy", [False, True])
+def test_safe_write_csv_writes_a_name_of_the_longest_length(tmp_path: Path, lazy: bool) -> None:
+    """Write a name of 255 characters, the limit of common file systems."""
+    path = tmp_path / ("n" * 251 + ".csv")
+    df = pl.DataFrame({"x": [1]})
+
+    plh.safe_write_csv(df.lazy() if lazy else df, path)
+
+    assert path.read_bytes() == b"x\n1\n"
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="the OS has no named pipes")
+@pytest.mark.parametrize("lazy", [False, True])
+def test_safe_write_csv_writes_into_a_named_pipe(tmp_path: Path, lazy: bool) -> None:
+    """Send the CSV to the reader of a pipe and keep the pipe."""
+    pipe = tmp_path / "pipe"
+    os.mkfifo(pipe)
+    received: list[bytes] = []
+    reader = threading.Thread(target=lambda: received.append(pipe.read_bytes()), daemon=True)
+    reader.start()
+    df = pl.DataFrame({"x": [1]})
+
+    plh.safe_write_csv(df.lazy() if lazy else df, pipe)
+
+    assert pipe.is_fifo()
+    reader.join(timeout=30)
+    assert received == [b"x\n1\n"]
+
+
+@pytest.mark.parametrize("lazy", [False, True])
+def test_safe_write_csv_refuses_a_folder(tmp_path: Path, lazy: bool) -> None:
+    """Raise ``IsADirectoryError`` and leave no file."""
+    df = pl.DataFrame({"x": [1]})
+
+    with pytest.raises(IsADirectoryError):
+        plh.safe_write_csv(df.lazy() if lazy else df, tmp_path)
+
+    assert list(tmp_path.iterdir()) == []
 
 
 @pytest.mark.skipif(os.name == "nt", reason="Windows has no POSIX permission bits")
