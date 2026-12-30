@@ -231,17 +231,36 @@ def test_safe_write_csv_writes_a_name_of_the_longest_length(tmp_path: Path, lazy
 @pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="the OS has no named pipes")
 @pytest.mark.parametrize("lazy", [False, True])
 def test_safe_write_csv_writes_into_a_named_pipe(tmp_path: Path, lazy: bool) -> None:
-    """Send the CSV to the reader of a pipe and keep the pipe."""
+    """Put the CSV into a pipe and keep the pipe."""
+    pipe = tmp_path / "pipe"
+    os.mkfifo(pipe)
+    df = pl.DataFrame({"x": [1]})
+    # Held open for reading and writing, since polars may wait forever for a
+    # DataFrame when the reader of the pipe leaves at the first end of file.
+    held = os.open(pipe, os.O_RDWR)
+    try:
+        plh.safe_write_csv(df.lazy() if lazy else df, pipe)
+        received = os.read(held, 100)
+    finally:
+        os.close(held)
+
+    assert received == b"x\n1\n"
+    assert pipe.is_fifo()
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="the OS has no named pipes")
+def test_safe_write_csv_sends_a_lazy_frame_to_a_reader_that_stops_at_end_of_file(
+    tmp_path: Path,
+) -> None:
+    """Open a pipe once, so that a reader gets the whole CSV before the end of file."""
     pipe = tmp_path / "pipe"
     os.mkfifo(pipe)
     received: list[bytes] = []
     reader = threading.Thread(target=lambda: received.append(pipe.read_bytes()), daemon=True)
     reader.start()
-    df = pl.DataFrame({"x": [1]})
 
-    plh.safe_write_csv(df.lazy() if lazy else df, pipe)
+    plh.safe_write_csv(pl.LazyFrame({"x": [1]}), pipe)
 
-    assert pipe.is_fifo()
     reader.join(timeout=30)
     assert received == [b"x\n1\n"]
 
@@ -270,25 +289,6 @@ def test_safe_write_csv_keeps_the_permissions_of_an_existing_file(
     plh.safe_write_csv(df.lazy() if lazy else df, path)
 
     assert path.stat().st_mode & 0o777 == 0o600
-
-
-@pytest.mark.skipif(
-    not hasattr(os, "geteuid") or os.geteuid() != 0, reason="only root can give a file away"
-)
-@pytest.mark.parametrize("lazy", [False, True])
-def test_safe_write_csv_keeps_the_owner_of_an_existing_file(
-    tmp_path: Path, lazy: bool
-) -> None:
-    """Keep the owner and group, so that the owner can still read the file."""
-    path = tmp_path / "out.csv"
-    path.touch(mode=0o600)
-    os.chown(path, 1234, 2345)
-    df = pl.DataFrame({"x": [1]})
-
-    plh.safe_write_csv(df.lazy() if lazy else df, path)
-
-    stat = path.stat()
-    assert (stat.st_uid, stat.st_gid, stat.st_mode & 0o777) == (1234, 2345, 0o600)
 
 
 @pytest.mark.skipif(

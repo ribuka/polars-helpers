@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import contextlib
 import os
 import shutil
 import uuid
@@ -112,27 +111,6 @@ def scan_csv(source: str | Path, **kwargs: Any) -> pl.LazyFrame:  # noqa: ANN401
     return pl.scan_csv(source, **_with_skip_lines(source, kwargs))
 
 
-def _copy_access(source: Path, target: Path) -> None:
-    """Give a file the owner, group, and permissions of another file.
-
-    Parameters
-    ----------
-    source : Path
-        File to copy from.
-    target : Path
-        File to change. Its owner or group stays when the OS does not let
-        this process change it.
-    """
-    if hasattr(os, "chown"):
-        stat = source.stat()
-        # Separately: a user who may not give a file away may still set its
-        # group to another group of theirs.
-        for uid, gid in ((-1, stat.st_gid), (stat.st_uid, -1)):
-            with contextlib.suppress(OSError):
-                os.chown(target, uid, gid)
-    shutil.copymode(source, target)
-
-
 def _sink_csv_atomically(lf: pl.LazyFrame, file_path: str | Path) -> None:
     """Write a ``LazyFrame`` to CSV, replacing the destination only when done.
 
@@ -148,12 +126,21 @@ def _sink_csv_atomically(lf: pl.LazyFrame, file_path: str | Path) -> None:
         Destination CSV path. ``~`` is expanded, as ``write_csv`` does, and
         a symbolic link is kept while the file it points to is replaced. A
         pipe or a device is written to directly.
+
+    Raises
+    ------
+    IsADirectoryError
+        If ``file_path`` is a directory, as ``write_csv`` does.
     """
     path = Path(os.path.expanduser(file_path))
+    if path.is_dir():
+        raise IsADirectoryError(f"expected a file path; '{path}' is a directory")
     if path.exists() and not path.is_file():
         # A pipe or a device holds nothing to keep, and must not be replaced
-        # with a regular file. A directory raises what polars raises.
-        lf.sink_csv(path)
+        # with a regular file. It is opened here, once: given the path of a
+        # pipe, polars sometimes waits forever or raises a broken pipe error.
+        with path.open("wb") as file:
+            lf.sink_csv(file)
         return
     target = path.resolve()
     exists = target.exists()
@@ -170,7 +157,7 @@ def _sink_csv_atomically(lf: pl.LazyFrame, file_path: str | Path) -> None:
         # as ".csv.gz"), which it does not check for an open file.
         pl.DataFrame().write_csv(tmp)
         if exists:
-            _copy_access(target, tmp)
+            shutil.copymode(target, tmp)
         # Given a path, a failed sink_csv may create the file after it has
         # raised, and so after the file is deleted below.
         with tmp.open("wb") as file:
