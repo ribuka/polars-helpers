@@ -232,6 +232,25 @@ def test_safe_write_csv_keeps_the_permissions_of_an_existing_file(
 
 
 @pytest.mark.skipif(
+    not hasattr(os, "geteuid") or os.geteuid() != 0, reason="only root can give a file away"
+)
+@pytest.mark.parametrize("lazy", [False, True])
+def test_safe_write_csv_keeps_the_owner_of_an_existing_file(
+    tmp_path: Path, lazy: bool
+) -> None:
+    """Keep the owner and group, so that the owner can still read the file."""
+    path = tmp_path / "out.csv"
+    path.touch(mode=0o600)
+    os.chown(path, 1234, 2345)
+    df = pl.DataFrame({"x": [1]})
+
+    plh.safe_write_csv(df.lazy() if lazy else df, path)
+
+    stat = path.stat()
+    assert (stat.st_uid, stat.st_gid, stat.st_mode & 0o777) == (1234, 2345, 0o600)
+
+
+@pytest.mark.skipif(
     hasattr(os, "geteuid") and os.geteuid() == 0, reason="root ignores the permissions"
 )
 @pytest.mark.parametrize("lazy", [False, True])

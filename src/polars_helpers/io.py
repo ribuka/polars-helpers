@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import os
 import shutil
 import uuid
@@ -111,6 +112,27 @@ def scan_csv(source: str | Path, **kwargs: Any) -> pl.LazyFrame:  # noqa: ANN401
     return pl.scan_csv(source, **_with_skip_lines(source, kwargs))
 
 
+def _copy_access(source: Path, target: Path) -> None:
+    """Give a file the owner, group, and permissions of another file.
+
+    Parameters
+    ----------
+    source : Path
+        File to copy from.
+    target : Path
+        File to change. Its owner or group stays when the OS does not let
+        this process change it.
+    """
+    if hasattr(os, "chown"):
+        stat = source.stat()
+        # Separately: a user who may not give a file away may still set its
+        # group to another group of theirs.
+        for uid, gid in ((-1, stat.st_gid), (stat.st_uid, -1)):
+            with contextlib.suppress(OSError):
+                os.chown(target, uid, gid)
+    shutil.copymode(source, target)
+
+
 def _sink_csv_atomically(lf: pl.LazyFrame, file_path: str | Path) -> None:
     """Write a ``LazyFrame`` to CSV, replacing the destination only when done.
 
@@ -139,7 +161,7 @@ def _sink_csv_atomically(lf: pl.LazyFrame, file_path: str | Path) -> None:
         # as ".csv.gz"), which it does not check for an open file.
         pl.DataFrame().write_csv(tmp)
         if exists:
-            shutil.copymode(target, tmp)
+            _copy_access(target, tmp)
         # Given a path, a failed sink_csv may create the file after it has
         # raised, and so after the file is deleted below.
         with tmp.open("wb") as file:
