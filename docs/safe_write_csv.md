@@ -1,7 +1,7 @@
 # `safe_write_csv`
 
-Write a `DataFrame` to CSV after dropping the `List`, `Array`, and `Struct`
-columns, which `write_csv` would otherwise refuse.
+Write a `DataFrame` or a `LazyFrame` to CSV after dropping the `List`, `Array`,
+and `Struct` columns, which polars would otherwise refuse to write.
 
 ## Try it
 
@@ -27,6 +27,21 @@ id,name
 
 `df.write_csv(path)` would raise an error because of the `tags` column.
 
+## Writing a `LazyFrame`
+
+```python
+# Reads and writes the same file, without loading the whole file into memory.
+lf = pl.scan_csv(path).with_columns(pl.col("name").str.to_uppercase())
+plh.safe_write_csv(lf, path)
+print(path.read_text(encoding="utf-8"))
+```
+
+```text
+id,name
+1,FIRST
+2,SECOND
+```
+
 ## Seeing what was dropped
 
 `verbose=True` prints the dropped columns and then the destination, as
@@ -41,10 +56,16 @@ plh.safe_write_csv(df, path, verbose=True)
 - **The data in nested columns is lost** without a warning, unless
   `verbose=True`. To keep it, flatten those columns first (see
   [`drop_nested_type_columns`](drop_nested_type_columns.md)).
-- **Only `DataFrame`.** For a `LazyFrame`, use
-  `plh.drop_nested_type_columns(lf).sink_csv(path)`, which writes without
-  loading the whole frame into memory.
-- An existing file at `file_path` is overwritten.
-- Other `write_csv` options (separator, date format, ...) are not available;
-  call `plh.drop_nested_type_columns(df).write_csv(path, ...)` when you need
-  them.
+- **A `LazyFrame` is written without loading the whole frame into memory.** The
+  rows go to a temporary file in the folder of `file_path`, which replaces
+  `file_path` when it is complete. Until then, the disk needs free space for
+  the whole new file next to the old one.
+- An existing file at `file_path` is overwritten. When writing a `LazyFrame`
+  fails, the existing file stays as it was.
+- Other options (separator, date format, ...) are not available. When you need
+  them:
+  - For a `DataFrame`, call
+    `plh.drop_nested_type_columns(df).write_csv(path, ...)`.
+  - For a `LazyFrame`, call
+    `plh.drop_nested_type_columns(lf).sink_csv(path, ...)`. **Never give it a
+    `path` that `lf` reads**: the data is lost without an error.
