@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import os
+import shutil
+import uuid
 from pathlib import Path
 from typing import Any
 
@@ -108,22 +111,74 @@ def scan_csv(source: str | Path, **kwargs: Any) -> pl.LazyFrame:  # noqa: ANN401
     return pl.scan_csv(source, **_with_skip_lines(source, kwargs))
 
 
+def _sink_csv_via_temporary_file(lf: pl.LazyFrame, file_path: str | Path) -> None:
+    """Write a ``LazyFrame`` to CSV, replacing the destination only when done.
+
+    The rows go to a temporary file in the folder of the destination, so
+    ``lf`` may read the destination itself, and a failure leaves an existing
+    file as it was.
+
+    Parameters
+    ----------
+    lf : pl.LazyFrame
+        Frame to write. It is not materialized.
+    file_path : str | Path
+        Destination CSV path. ``~`` is expanded, as ``write_csv`` does. A
+        symbolic link is kept, and the file it points to is replaced. A pipe
+        or a device is written to directly.
+    """
+    target = Path(file_path).expanduser().resolve()
+    exists = target.exists()
+    if exists and not target.is_file():
+        # Replacing a pipe or a device would turn it into a regular file.
+        # Opened here because polars, given the path of a pipe, sometimes
+        # waits forever or raises a broken pipe error.
+        with target.open("wb") as file:
+            lf.sink_csv(file)
+        return
+    if exists:
+        # Raises for a read-only file, which os.replace would overwrite.
+        target.open("ab").close()
+
+    # Only the suffix of the name is kept: polars checks it, and the whole
+    # name could make the temporary one too long for the file system.
+    tmp = target.with_name(f".{uuid.uuid4().hex}{target.suffix}")
+    try:
+        # Creates the file, and raises what polars raises for its name (such
+        # as ".csv.gz"), which polars does not check for an open file.
+        pl.DataFrame().write_csv(tmp)
+        if exists:
+            shutil.copymode(target, tmp)
+        # Given a path, a failed sink_csv can create the file again after it
+        # has raised, and so after the file is deleted below.
+        with tmp.open("wb") as file:
+            lf.sink_csv(file)
+        os.replace(tmp, target)
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
 def safe_write_csv(
-    df: pl.DataFrame, file_path: str | Path, verbose: bool = False
+    df: pl.DataFrame | pl.LazyFrame, file_path: str | Path, verbose: bool = False
 ) -> None:
     """Write a frame to CSV after dropping columns CSV cannot represent.
 
     Parameters
     ----------
-    df : pl.DataFrame
+    df : pl.DataFrame | pl.LazyFrame
         Frame to write. Nested-typed (List, Array, Struct) columns are
-        dropped first.
+        dropped first. A ``LazyFrame`` is not materialized: it is written to
+        a temporary file next to the destination, which replaces the
+        destination when it is complete.
     file_path : str | Path
         Destination CSV path.
     verbose : bool, default False
         Whether to print the names of the dropped columns and the
         destination path, which is intended for interactive notebook use.
     """
-    drop_nested_type_columns(df, verbose).write_csv(file_path)
+    if isinstance(df, pl.LazyFrame):
+        _sink_csv_via_temporary_file(drop_nested_type_columns(df, verbose), file_path)
+    else:
+        drop_nested_type_columns(df, verbose).write_csv(file_path)
     if verbose:
         print(f"Written csv to {file_path}")
