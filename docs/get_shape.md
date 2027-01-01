@@ -36,5 +36,6 @@ and `lf.collect().shape` would load the whole frame into memory.
   runs: the files are read and the filters and joins of the plan are
   computed. Parquet files without filters can be counted from their metadata;
   a CSV is read through.
-- The column count comes from the schema, which does not read the data.
+- The column count comes from the schema, which does not read the data. For a
+  CSV, only the first rows are read, to infer the types.
 - Anything other than a `DataFrame` or a `LazyFrame` raises a `TypeError`.
