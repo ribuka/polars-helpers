@@ -1,7 +1,11 @@
 """Tests for nested-column dropping and CSV output."""
 
 import os
+import signal
+import subprocess
+import sys
 import threading
+import time
 from datetime import date
 from pathlib import Path
 
@@ -238,6 +242,51 @@ def test_safe_write_csv_sends_a_lazy_frame_through_a_named_pipe(
     reader.join(timeout=30)
     assert received == [b"x\n1\n"]
     assert pipe.is_fifo()
+
+
+@pytest.mark.skipif(not Path("/dev/stdout").exists(), reason="no /dev/stdout")
+def test_safe_write_csv_writes_a_lazy_frame_to_a_piped_standard_output() -> None:
+    """Write to ``/dev/stdout`` when it is a pipe, which has no path of its own."""
+    code = (
+        "import polars as pl, polars_helpers as plh\n"
+        "plh.safe_write_csv(pl.LazyFrame({'x': [1]}), '/dev/stdout')\n"
+    )
+
+    done = subprocess.run([sys.executable, "-c", code], capture_output=True, check=True)
+
+    assert done.stdout == b"x\n1\n"
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Windows cannot send SIGINT to a child")
+def test_safe_write_csv_leaves_no_temporary_file_when_interrupted(
+    tmp_path: Path,
+) -> None:
+    """Delete the temporary file when Ctrl-C stops the writing of a ``LazyFrame``.
+
+    Runs in a child process, so that the signal cannot stop pytest.
+    """
+    code = (
+        "import sys, polars as pl, polars_helpers as plh\n"
+        "lf = pl.LazyFrame().select(x=pl.int_range(20_000_000))\n"
+        "plh.safe_write_csv(lf, sys.argv[1])\n"
+    )
+    child = subprocess.Popen(
+        [sys.executable, "-c", code, str(tmp_path / "out.csv")], stderr=subprocess.PIPE
+    )
+    try:
+        deadline = time.monotonic() + 60
+        while not any(file.stat().st_size for file in tmp_path.iterdir()):
+            assert child.poll() is None, "the child ended before it wrote a row"
+            assert time.monotonic() < deadline, "the child wrote nothing"
+            time.sleep(0.005)
+        child.send_signal(signal.SIGINT)
+        _, stderr = child.communicate(timeout=60)
+    finally:
+        child.kill()
+        child.wait()
+
+    assert b"KeyboardInterrupt" in stderr
+    assert list(tmp_path.iterdir()) == []
 
 
 @pytest.mark.skipif(os.name == "nt", reason="Windows has no POSIX permission bits")

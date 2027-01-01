@@ -60,6 +60,8 @@ plh.safe_write_csv(df, path, verbose=True)
   rows go to a temporary file in the folder of `file_path`, which replaces
   `file_path` when it is complete.
   - Until then, the disk needs free space for the temporary file.
+  - The folder must be writable, and the file must be replaceable: a single file
+    mounted into a container (`docker run -v ./out.csv:/app/out.csv`) is not.
   - When writing fails, an existing file stays as it was.
   - A pipe or a device is written to directly.
 - An existing file at `file_path` is overwritten.

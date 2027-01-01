@@ -127,15 +127,18 @@ def _sink_csv_via_temporary_file(lf: pl.LazyFrame, file_path: str | Path) -> Non
         symbolic link is kept, and the file it points to is replaced. A pipe
         or a device is written to directly.
     """
-    target = Path(file_path).expanduser().resolve()
-    exists = target.exists()
-    if exists and not target.is_file():
+    path = Path(file_path).expanduser()
+    # Checked before resolving: /dev/stdout can lead to a pipe that has no
+    # path of its own, and resolves to a path that does not exist.
+    if path.exists() and not path.is_file():
         # Replacing a pipe or a device would turn it into a regular file.
         # Opened here because polars, given the path of a pipe, sometimes
         # waits forever or raises a broken pipe error.
-        with target.open("wb") as file:
+        with path.open("wb") as file:
             lf.sink_csv(file)
         return
+    target = path.resolve()
+    exists = target.exists()
     if exists:
         # Raises for a read-only file, which os.replace would overwrite.
         target.open("ab").close()
@@ -155,7 +158,13 @@ def _sink_csv_via_temporary_file(lf: pl.LazyFrame, file_path: str | Path) -> Non
             lf.sink_csv(file)
         os.replace(tmp, target)
     finally:
-        tmp.unlink(missing_ok=True)
+        try:
+            tmp.unlink(missing_ok=True)
+        except KeyboardInterrupt:
+            # After one Ctrl-C, sink_csv raises KeyboardInterrupt by itself,
+            # and Python raises another for the same signal here.
+            tmp.unlink(missing_ok=True)
+            raise
 
 
 def safe_write_csv(
