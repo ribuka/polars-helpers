@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import errno
 import os
-import re
 import stat
 import sys
 import uuid
@@ -140,19 +139,28 @@ def _get_open_descriptor(path: str) -> int | None:
     Parameters
     ----------
     path : str
-        Path to check, such as ``/dev/stdout`` or ``/dev/fd/3``.
+        Path to check, such as ``/dev/stdout``, ``/dev/fd/3``, or a symbolic
+        link to one of them.
 
     Returns
     -------
     int | None
         The descriptor, or None when the path is not one of an open descriptor.
     """
-    if not os.path.exists(path):
+    if not os.path.exists(path):  # Also for links that lead to each other.
         return None
-    match = re.fullmatch(r"/(?:dev|proc/self)/fd/(\d+)", path)
-    if match:
-        return int(match[1])
-    return {"/dev/stdout": 1, "/dev/stderr": 2}.get(path)
+    descriptors = os.path.realpath("/dev/fd")  # /proc/<pid>/fd on Linux.
+    # Follows one link at a time: a descriptor is itself a link on Linux, and
+    # following it too would give the file it is open on.
+    while True:
+        folder, name = os.path.split(path)
+        folder = os.path.realpath(folder)
+        if folder == descriptors and name.isdecimal():
+            return int(name)
+        path = os.path.join(folder, name)
+        if not os.path.islink(path):
+            return None
+        path = os.path.join(folder, os.readlink(path))
 
 
 def _copy_permissions(source: Path, descriptor: int) -> None:
@@ -210,12 +218,13 @@ def _write_via_temporary_file(write: Callable[[IO[bytes]], None], path: Path) ->
     # Of the name, only the suffix is kept: the whole name could make this one
     # longer than the file system allows.
     temporary = target.with_name(f".{uuid.uuid4().hex}{target.suffix}")
+    # Opened here because polars, given a path, can create the file again after
+    # sink_csv has raised, and so after the file is deleted below.
+    file = open(  # noqa: SIM115 - closed below, where it is also deleted.
+        temporary, "xb", opener=lambda name, flags: os.open(name, flags, mode)
+    )
     try:
-        # Opened here because polars, given a path, can create the file again
-        # after sink_csv has raised, and so after the file is deleted below.
-        with open(
-            temporary, "xb", opener=lambda name, flags: os.open(name, flags, mode)
-        ) as file:
+        with file:
             if exists:
                 _copy_permissions(target, file.fileno())
             write(file)

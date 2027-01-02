@@ -438,11 +438,12 @@ def test_safe_write_csv_writes_to_a_piped_standard_output(lazy: bool) -> None:
 
 
 @pytest.mark.skipif(not Path("/dev/fd").exists(), reason="no /dev/fd")
-@pytest.mark.parametrize("name", ["/dev/stdout", "/dev/fd/1"])
+@pytest.mark.parametrize("name", ["/dev/stdout", "/dev/fd/1", "link"])
 def test_safe_write_csv_keeps_what_else_is_printed_to_a_redirected_output(
     tmp_path: Path, name: str
 ) -> None:
     """Write a ``LazyFrame`` between the other lines when the output is a file."""
+    (tmp_path / "link").symlink_to("/dev/stdout")
     code = (
         "import os, sys, polars as pl, polars_helpers as plh\n"
         "os.dup2(os.open(sys.argv[1], os.O_CREAT | os.O_WRONLY), 1)\n"
@@ -451,6 +452,6 @@ def test_safe_write_csv_keeps_what_else_is_printed_to_a_redirected_output(
         "print('after')\n"
     )
 
-    helpers.run(code, str(tmp_path / "out.txt"), name)
+    helpers.run(code, str(tmp_path / "out.txt"), name, cwd=tmp_path)
 
     assert (tmp_path / "out.txt").read_bytes() == b"before\nx\n1\nafter\n"
