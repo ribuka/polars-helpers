@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 from typing import Any
 
@@ -108,6 +109,22 @@ def scan_csv(source: str | Path, **kwargs: Any) -> pl.LazyFrame:  # noqa: ANN401
     return pl.scan_csv(source, **_with_skip_lines(source, kwargs))
 
 
+def _is_pipe_or_device(path: str) -> bool:
+    """Tell whether something other than a regular file or a folder is at a path.
+
+    Parameters
+    ----------
+    path : str
+        Path to check. It may not exist, or be a URL.
+
+    Returns
+    -------
+    bool
+        True for a named pipe or a device.
+    """
+    return os.path.exists(path) and not os.path.isfile(path) and not os.path.isdir(path)
+
+
 def safe_write_csv(
     df: pl.DataFrame, file_path: str | Path, verbose: bool = False
 ) -> None:
@@ -124,6 +141,15 @@ def safe_write_csv(
         Whether to print the names of the dropped columns and the
         destination path, which is intended for interactive notebook use.
     """
-    drop_nested_type_columns(df, verbose).write_csv(file_path)
+    flat = drop_nested_type_columns(df, verbose)
+    path = os.path.expanduser(file_path)  # As write_csv does.
+    if _is_pipe_or_device(path):
+        # Given a path, polars opens it, closes it, and opens it again. The
+        # reader of a pipe can take the first close for the end of the data
+        # and leave, and then polars waits forever or gets a broken pipe.
+        with open(path, "wb") as file:
+            flat.write_csv(file)
+    else:
+        flat.write_csv(file_path)
     if verbose:
         print(f"Written csv to {file_path}")

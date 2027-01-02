@@ -1,5 +1,10 @@
 """Tests for nested-column dropping and CSV output."""
 
+import ctypes
+import os
+import struct
+import sys
+import threading
 from pathlib import Path
 
 import polars as pl
@@ -75,3 +80,62 @@ def test_safe_write_csv_writes_flat_columns(
         assert str(file_path) in out
     else:
         assert out == ""
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="the OS has no named pipes")
+@pytest.mark.parametrize("rows", [0, 1, 50_000])
+def test_safe_write_csv_sends_the_whole_csv_through_a_named_pipe(
+    tmp_path: Path, rows: int
+) -> None:
+    """Give the reader of a pipe every row, also more than the pipe holds at once."""
+    pipe = tmp_path / "pipe"
+    os.mkfifo(pipe)
+    df = pl.DataFrame({"x": ["abc"] * rows})
+    received: list[bytes] = []
+    # Both run in threads, so that the test fails instead of hanging when one
+    # waits for the other forever.
+    threads = [
+        threading.Thread(
+            target=lambda: received.append(pipe.read_bytes()), daemon=True
+        ),
+        threading.Thread(target=plh.safe_write_csv, args=(df, pipe), daemon=True),
+    ]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(timeout=30)
+
+    assert not any(thread.is_alive() for thread in threads)
+    assert received == [b"x\n" + b"abc\n" * rows]
+    assert pipe.is_fifo()
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="inotify exists only on Linux")
+@pytest.mark.parametrize("name", ["pipe", "~/pipe"])
+def test_safe_write_csv_opens_a_named_pipe_only_once(
+    tmp_path: Path, name: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Open the pipe once: its reader may leave as soon as a writer closes it.
+
+    Counts the opens with inotify, since a reader that leaves too early is a
+    matter of timing. The reader here stays, so that no write can block.
+    """
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.chdir(tmp_path)
+    os.mkfifo("pipe")
+    in_close_write, in_open = 0x8, 0x20
+    libc = ctypes.CDLL(None)
+    reader = os.open("pipe", os.O_RDONLY | os.O_NONBLOCK)
+    watch = libc.inotify_init1(os.O_NONBLOCK)
+    try:
+        # Without the closes, inotify would merge two opens in a row into one.
+        assert libc.inotify_add_watch(watch, b"pipe", in_open | in_close_write) != -1
+
+        plh.safe_write_csv(pl.DataFrame({"x": [1]}), name)
+
+        events = struct.iter_unpack("iIII", os.read(watch, 4096))
+        assert [mask for _, mask, _, _ in events].count(in_open) == 1
+        assert os.read(reader, 100) == b"x\n1\n"
+    finally:
+        os.close(watch)
+        os.close(reader)
