@@ -164,18 +164,27 @@ def _get_open_descriptor(path: str) -> int | None:
 
 
 def _copy_permissions(source: Path, descriptor: int) -> None:
-    """Give an open file the permissions of another file, but not its owner.
+    """Give an open file the group and permissions of another file, not its owner.
 
     Parameters
     ----------
     source : Path
-        File to copy the permission bits, and on Linux the access control list,
-        from.
+        File to copy the group, the permission bits, and on Linux the access
+        control list from.
     descriptor : int
         File descriptor of the file to change.
+
+    Raises
+    ------
+    PermissionError
+        If the user may not give a file to that group. The members of another
+        group would otherwise get the permissions meant for that one.
     """
     if sys.platform == "win32":
         return  # The only bit there is read-only, which source does not have.
+    status = source.stat()
+    if os.fstat(descriptor).st_gid != status.st_gid:
+        os.fchown(descriptor, -1, status.st_gid)
     if sys.platform == "linux":
         # Before the permission bits: with a list, those of the group are only
         # the upper limit of what the list allows.
@@ -187,7 +196,7 @@ def _copy_permissions(source: Path, descriptor: int) -> None:
         except OSError as error:
             if error.errno != errno.ENOTSUP:  # The file system has no lists.
                 raise
-    os.fchmod(descriptor, stat.S_IMODE(source.stat().st_mode))
+    os.fchmod(descriptor, stat.S_IMODE(status.st_mode))
 
 
 def _write_via_temporary_file(write: Callable[[IO[bytes]], None], path: Path) -> None:

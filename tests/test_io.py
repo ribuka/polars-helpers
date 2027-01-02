@@ -300,6 +300,64 @@ def test_safe_write_csv_gives_a_new_file_the_usual_permissions(
     assert (tmp_path / "out.csv").stat().st_mode == usual
 
 
+@pytest.fixture
+def file_of_another_group(tmp_path: Path) -> Path:
+    """Create a file whose group is not the one that new files get.
+
+    Returns
+    -------
+    Path
+        The file, which its group may read.
+    """
+    if os.name == "nt":
+        pytest.skip("Windows has no POSIX groups")
+    path = tmp_path / "out.csv"
+    path.write_bytes(b"old\n")
+    path.chmod(0o640)
+    usual = path.stat().st_gid
+    # Root may use any group, other users only the ones they are in.
+    groups = [usual + 1] if os.geteuid() == 0 else os.getgroups()
+    other = next((group for group in groups if group != usual), None)
+    if other is None:
+        pytest.skip("the user is in one group only")
+    os.chown(path, -1, other)
+    return path
+
+
+@both_kinds
+def test_safe_write_csv_keeps_the_group_of_an_existing_file(
+    file_of_another_group: Path, lazy: bool
+) -> None:
+    """Keep the group, so that the same people can read the file as before."""
+    group = file_of_another_group.stat().st_gid
+
+    plh.safe_write_csv(
+        _as_kind(pl.DataFrame({"x": [1]}), lazy), file_of_another_group
+    )
+
+    assert file_of_another_group.read_bytes() == b"x\n1\n"
+    assert file_of_another_group.stat().st_gid == group
+    assert file_of_another_group.stat().st_mode & 0o777 == 0o640
+
+
+def test_safe_write_csv_keeps_the_existing_file_when_its_group_cannot_be_kept(
+    file_of_another_group: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Raise instead of letting the members of another group read the CSV."""
+
+    def refuse(*args: object) -> None:
+        raise PermissionError
+
+    # As the OS does for a user who is not in the group.
+    monkeypatch.setattr(os, "fchown", refuse)
+
+    with pytest.raises(PermissionError):
+        plh.safe_write_csv(pl.LazyFrame({"x": [1]}), file_of_another_group)
+
+    assert file_of_another_group.read_bytes() == b"old\n"
+    assert list(file_of_another_group.parent.iterdir()) == [file_of_another_group]
+
+
 def _build_acl(other_user: int) -> bytes:
     """Build an access control list that lets one more user read, but no group.
 
