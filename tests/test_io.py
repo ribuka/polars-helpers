@@ -286,6 +286,66 @@ def test_safe_write_csv_keeps_the_permissions_of_an_existing_file(
     assert path.stat().st_mode & 0o777 == 0o600
 
 
+@pytest.mark.skipif(os.name == "nt", reason="Windows has no POSIX permission bits")
+@both_kinds
+def test_safe_write_csv_gives_a_new_file_the_usual_permissions(
+    tmp_path: Path, lazy: bool
+) -> None:
+    """Create a file with the permissions that any new file gets."""
+    (tmp_path / "usual").touch()
+
+    plh.safe_write_csv(_as_kind(pl.DataFrame({"x": [1]}), lazy), tmp_path / "out.csv")
+
+    usual = (tmp_path / "usual").stat().st_mode
+    assert (tmp_path / "out.csv").stat().st_mode == usual
+
+
+def _build_acl(other_user: int) -> bytes:
+    """Build an access control list that lets one more user read, but no group.
+
+    Parameters
+    ----------
+    other_user : int
+        ID of the user that may read.
+
+    Returns
+    -------
+    bytes
+        Value of the extended attribute that holds the list on Linux.
+    """
+    no_id = 0xFFFFFFFF
+    # Owner rw, other_user r, group none, mask r, others none.
+    entries = [(1, 6, no_id), (2, 4, other_user), (4, 0, no_id), (16, 4, no_id)]
+    entries.append((32, 0, no_id))
+    return struct.pack("<I", 2) + b"".join(struct.pack("<HHI", *e) for e in entries)
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="uses the ACLs of Linux")
+@both_kinds
+@pytest.mark.parametrize("has_acl", [False, True])
+def test_safe_write_csv_keeps_the_access_control_list_of_an_existing_file(
+    tmp_path: Path, has_acl: bool, lazy: bool
+) -> None:
+    """Keep the list of the file, and add none when only the folder has one."""
+    path = tmp_path / "out.csv"
+    path.touch(mode=0o640)
+    try:
+        if has_acl:
+            os.setxattr(path, "system.posix_acl_access", _build_acl(1234))
+        os.setxattr(tmp_path, "system.posix_acl_default", _build_acl(5678))
+    except OSError:
+        pytest.skip("the file system has no access control lists")
+
+    plh.safe_write_csv(_as_kind(pl.DataFrame({"x": [1]}), lazy), path)
+
+    assert path.read_bytes() == b"x\n1\n"
+    assert path.stat().st_mode & 0o777 == 0o640
+    if has_acl:
+        assert os.getxattr(path, "system.posix_acl_access") == _build_acl(1234)
+    else:
+        assert "system.posix_acl_access" not in os.listxattr(path)
+
+
 @pytest.mark.skipif(
     hasattr(os, "geteuid") and os.geteuid() == 0, reason="root ignores the permissions"
 )
@@ -375,3 +435,22 @@ def test_safe_write_csv_writes_to_a_piped_standard_output(lazy: bool) -> None:
     )
 
     assert helpers.run(code) == "x\n1\n"
+
+
+@pytest.mark.skipif(not Path("/dev/fd").exists(), reason="no /dev/fd")
+@pytest.mark.parametrize("name", ["/dev/stdout", "/dev/fd/1"])
+def test_safe_write_csv_keeps_what_else_is_printed_to_a_redirected_output(
+    tmp_path: Path, name: str
+) -> None:
+    """Write a ``LazyFrame`` between the other lines when the output is a file."""
+    code = (
+        "import os, sys, polars as pl, polars_helpers as plh\n"
+        "os.dup2(os.open(sys.argv[1], os.O_CREAT | os.O_WRONLY), 1)\n"
+        "print('before', flush=True)\n"
+        "plh.safe_write_csv(pl.LazyFrame({'x': [1]}), sys.argv[2])\n"
+        "print('after')\n"
+    )
+
+    helpers.run(code, str(tmp_path / "out.txt"), name)
+
+    assert (tmp_path / "out.txt").read_bytes() == b"before\nx\n1\nafter\n"

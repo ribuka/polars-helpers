@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import errno
 import os
-import shutil
+import re
+import stat
+import sys
 import uuid
 from collections.abc import Callable
 from pathlib import Path
@@ -16,6 +19,9 @@ from .utils.csv_header import detect_csv_skip_lines
 
 # Polars names UTF-8 differently from Python; other names are Python codecs.
 _POLARS_UTF8_ENCODINGS = frozenset({"utf8", "utf8-lossy"})
+
+# Extended attribute that holds the access control list of a file on Linux.
+_ACL = "system.posix_acl_access"
 
 
 def _with_skip_lines(source: str | Path, kwargs: dict[str, Any]) -> dict[str, Any]:
@@ -128,6 +134,54 @@ def _is_pipe_or_device(path: str) -> bool:
     return os.path.exists(path) and not os.path.isfile(path) and not os.path.isdir(path)
 
 
+def _get_open_descriptor(path: str) -> int | None:
+    """Find the file descriptor of this process that a path stands for.
+
+    Parameters
+    ----------
+    path : str
+        Path to check, such as ``/dev/stdout`` or ``/dev/fd/3``.
+
+    Returns
+    -------
+    int | None
+        The descriptor, or None when the path is not one of an open descriptor.
+    """
+    if not os.path.exists(path):
+        return None
+    match = re.fullmatch(r"/(?:dev|proc/self)/fd/(\d+)", path)
+    if match:
+        return int(match[1])
+    return {"/dev/stdout": 1, "/dev/stderr": 2}.get(path)
+
+
+def _copy_permissions(source: Path, descriptor: int) -> None:
+    """Give an open file the permissions of another file, but not its owner.
+
+    Parameters
+    ----------
+    source : Path
+        File to copy the permission bits, and on Linux the access control list,
+        from.
+    descriptor : int
+        File descriptor of the file to change.
+    """
+    if sys.platform == "win32":
+        return  # The only bit there is read-only, which source does not have.
+    if sys.platform == "linux":
+        # Before the permission bits: with a list, those of the group are only
+        # the upper limit of what the list allows.
+        try:
+            if _ACL in os.listxattr(source):
+                os.setxattr(descriptor, _ACL, os.getxattr(source, _ACL))
+            elif _ACL in os.listxattr(descriptor):  # Inherited from the folder.
+                os.removexattr(descriptor, _ACL)
+        except OSError as error:
+            if error.errno != errno.ENOTSUP:  # The file system has no lists.
+                raise
+    os.fchmod(descriptor, stat.S_IMODE(source.stat().st_mode))
+
+
 def _write_via_temporary_file(write: Callable[[IO[bytes]], None], path: Path) -> None:
     """Write a CSV to a temporary file, then move it over ``path``.
 
@@ -143,23 +197,27 @@ def _write_via_temporary_file(write: Callable[[IO[bytes]], None], path: Path) ->
         it is a symbolic link, the file it points to is replaced.
     """
     target = path.resolve()
+    # Writes nothing, but raises what polars raises for a name such as
+    # "out.csv.gz", which it does not check when it is given an open file.
+    pl.LazyFrame().sink_csv(target, lazy=True).collect_schema()
     exists = target.exists()
     if exists:
         # Raises for a read-only file, which os.replace would replace.
         target.open("ab").close()
 
-    # Of the name, only the suffix is kept: polars checks it, and the whole
-    # name could make this one longer than the file system allows.
+    # Private until it has the permissions of the file it replaces.
+    mode = 0o600 if exists else 0o666
+    # Of the name, only the suffix is kept: the whole name could make this one
+    # longer than the file system allows.
     temporary = target.with_name(f".{uuid.uuid4().hex}{target.suffix}")
     try:
-        # Creates the file, and raises what polars raises for a name such as
-        # "out.csv.gz", which it does not check when it is given an open file.
-        pl.DataFrame().write_csv(temporary)
-        if exists:
-            shutil.copymode(target, temporary)
         # Opened here because polars, given a path, can create the file again
         # after sink_csv has raised, and so after the file is deleted below.
-        with temporary.open("wb") as file:
+        with open(
+            temporary, "xb", opener=lambda name, flags: os.open(name, flags, mode)
+        ) as file:
+            if exists:
+                _copy_permissions(target, file.fileno())
             write(file)
         os.replace(temporary, target)
     finally:
@@ -195,7 +253,13 @@ def safe_write_csv(
     else:
         write = drop_nested_type_columns(df, verbose).write_csv
     path = os.path.expanduser(file_path)  # As write_csv does.
-    if _is_pipe_or_device(path):
+    descriptor = _get_open_descriptor(path) if isinstance(df, pl.LazyFrame) else None
+    if descriptor is not None:
+        # The standard output can be redirected to a regular file. Replacing
+        # that file, or opening it again, would lose what else is printed.
+        with open(os.dup(descriptor), "wb") as file:
+            write(file)
+    elif _is_pipe_or_device(path):
         # Given a path, polars opens it, closes it, and opens it again. The
         # reader of a pipe can take the first close for the end of the data
         # and leave, and then polars waits forever or gets a broken pipe.

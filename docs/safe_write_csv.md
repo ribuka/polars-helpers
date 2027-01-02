@@ -61,6 +61,8 @@ plh.safe_write_csv(df, path, verbose=True)
   `file_path` when it is complete.
   - The disk needs free space for the temporary file until then.
   - When the writing fails, an existing file stays as it was.
+  - The new file keeps the permissions of an existing one, but belongs to the
+    user who runs the code.
   - It raises an error when the folder is not writable, or when `file_path` is
     a single file mounted into a container
     (`docker run -v ./out.csv:/app/out.csv`), which cannot be replaced.
