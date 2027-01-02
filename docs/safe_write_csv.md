@@ -45,6 +45,10 @@ plh.safe_write_csv(df, path, verbose=True)
   `plh.drop_nested_type_columns(lf).sink_csv(path)`, which writes without
   loading the whole frame into memory.
 - An existing file at `file_path` is overwritten.
+- `file_path` can be a named pipe or a device. When you call `write_csv`
+  yourself for a pipe, give it the opened file (`with open(path, "wb") as f:`),
+  not the path: polars opens a path twice, and can wait forever for a reader
+  that left after the first time.
 - Other `write_csv` options (separator, date format, ...) are not available;
   call `plh.drop_nested_type_columns(df).write_csv(path, ...)` when you need
   them.
