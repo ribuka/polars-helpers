@@ -3,8 +3,11 @@
 from __future__ import annotations
 
 import os
+import shutil
+import uuid
+from collections.abc import Callable
 from pathlib import Path
-from typing import Any
+from typing import IO, Any
 
 import polars as pl
 
@@ -125,31 +128,82 @@ def _is_pipe_or_device(path: str) -> bool:
     return os.path.exists(path) and not os.path.isfile(path) and not os.path.isdir(path)
 
 
+def _write_via_temporary_file(write: Callable[[IO[bytes]], None], path: Path) -> None:
+    """Write a CSV to a temporary file, then move it over ``path``.
+
+    ``write`` can therefore read ``path`` itself, and an existing file stays as
+    it was when the writing fails.
+
+    Parameters
+    ----------
+    write : Callable[[IO[bytes]], None]
+        Writes the CSV to the opened file it is given.
+    path : Path
+        Destination CSV path, which is a regular file or does not exist. When
+        it is a symbolic link, the file it points to is replaced.
+    """
+    target = path.resolve()
+    exists = target.exists()
+    if exists:
+        # Raises for a read-only file, which os.replace would replace.
+        target.open("ab").close()
+
+    # Of the name, only the suffix is kept: polars checks it, and the whole
+    # name could make this one longer than the file system allows.
+    temporary = target.with_name(f".{uuid.uuid4().hex}{target.suffix}")
+    try:
+        # Creates the file, and raises what polars raises for a name such as
+        # "out.csv.gz", which it does not check when it is given an open file.
+        pl.DataFrame().write_csv(temporary)
+        if exists:
+            shutil.copymode(target, temporary)
+        # Opened here because polars, given a path, can create the file again
+        # after sink_csv has raised, and so after the file is deleted below.
+        with temporary.open("wb") as file:
+            write(file)
+        os.replace(temporary, target)
+    finally:
+        try:
+            temporary.unlink(missing_ok=True)
+        except KeyboardInterrupt:
+            # After one Ctrl-C, sink_csv raises KeyboardInterrupt by itself,
+            # and Python raises another one for the same signal here.
+            temporary.unlink(missing_ok=True)
+            raise
+
+
 def safe_write_csv(
-    df: pl.DataFrame, file_path: str | Path, verbose: bool = False
+    df: pl.DataFrame | pl.LazyFrame, file_path: str | Path, verbose: bool = False
 ) -> None:
     """Write a frame to CSV after dropping columns CSV cannot represent.
 
     Parameters
     ----------
-    df : pl.DataFrame
+    df : pl.DataFrame | pl.LazyFrame
         Frame to write. Nested-typed (List, Array, Struct) columns are
-        dropped first.
+        dropped first. A ``LazyFrame`` is not materialized: it is written to
+        a temporary file in the folder of the destination, which replaces the
+        destination when it is complete.
     file_path : str | Path
         Destination CSV path.
     verbose : bool, default False
         Whether to print the names of the dropped columns and the
         destination path, which is intended for interactive notebook use.
     """
-    flat = drop_nested_type_columns(df, verbose)
+    if isinstance(df, pl.LazyFrame):
+        write = drop_nested_type_columns(df, verbose).sink_csv
+    else:
+        write = drop_nested_type_columns(df, verbose).write_csv
     path = os.path.expanduser(file_path)  # As write_csv does.
     if _is_pipe_or_device(path):
         # Given a path, polars opens it, closes it, and opens it again. The
         # reader of a pipe can take the first close for the end of the data
         # and leave, and then polars waits forever or gets a broken pipe.
         with open(path, "wb") as file:
-            flat.write_csv(file)
+            write(file)
+    elif isinstance(df, pl.LazyFrame):
+        _write_via_temporary_file(write, Path(path))
     else:
-        flat.write_csv(file_path)
+        write(file_path)
     if verbose:
         print(f"Written csv to {file_path}")
