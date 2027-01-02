@@ -90,15 +90,22 @@ def test_safe_write_csv_sends_the_whole_csv_through_a_named_pipe(
     """Give the reader of a pipe every row, also more than the pipe holds at once."""
     pipe = tmp_path / "pipe"
     os.mkfifo(pipe)
+    df = pl.DataFrame({"x": ["abc"] * rows})
     received: list[bytes] = []
-    reader = threading.Thread(
-        target=lambda: received.append(pipe.read_bytes()), daemon=True
-    )
-    reader.start()
+    # Both run in threads, so that the test fails instead of hanging when one
+    # waits for the other forever.
+    threads = [
+        threading.Thread(
+            target=lambda: received.append(pipe.read_bytes()), daemon=True
+        ),
+        threading.Thread(target=plh.safe_write_csv, args=(df, pipe), daemon=True),
+    ]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(timeout=30)
 
-    plh.safe_write_csv(pl.DataFrame({"x": ["abc"] * rows}), pipe)
-
-    reader.join(timeout=30)
+    assert not any(thread.is_alive() for thread in threads)
     assert received == [b"x\n" + b"abc\n" * rows]
     assert pipe.is_fifo()
 
